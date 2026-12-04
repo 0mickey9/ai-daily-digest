@@ -1,9 +1,39 @@
-from src.database import employees, activities, projects, relevance_reasons,employee_descriptions,project_roles
+from src.database import employees, activities, projects, relevance_reasons,employee_descriptions
 from datetime import datetime
+import json
 from sentence_transformers import SentenceTransformer
 
 model = SentenceTransformer('all-MiniLM-L6-v2')
 
+with open(r'C:\Users\Admin\OneDrive\Desktop\пр пр шкибиди доп\програмування\my ml github projects\ai-daily-digest\github_prs.json', 'r', encoding = 'utf-8') as f:
+    github_prs = json.load(f)
+
+print(github_prs)
+
+github_activities = [
+    {
+        "id": int(pr["url"].split("/")[-1]),
+        "description": pr["title"] + ". " + pr["description"],
+        "created_at": datetime.fromisoformat(pr["merged_at"]),
+        "creator_id": None,
+        "project_id": 2,
+        "author": pr["author"],
+        "url": pr["url"]
+    }
+    for pr in github_prs
+]
+
+project_roles = {
+    "web-service": [
+        "backend-developer",
+        "frontend-developer",
+        "qa-tester"
+    ],
+    "data-processing": [
+        "data-scientist",
+        "product-manager"
+    ]
+}
 
 import numpy as np
 
@@ -71,9 +101,12 @@ def get_top_activities_for_all_employees(semantic_weight = 0 , reference_date = 
                 relevance += 2
                 reasons.append(relevance_reasons[0])
 
-            if employees[em]['team'] == find_dict_by_id(employees,current_activities[ac]['creator_id'])['team']:
-                relevance += 3
-                reasons.append(relevance_reasons[1])
+            if current_activities[ac]['creator_id'] is not None:
+                if employees[em]['team'] == find_dict_by_id(
+                        employees, current_activities[ac]['creator_id']
+                )['team']:
+                    relevance += 3
+                    reasons.append(relevance_reasons[1])
 
             project = find_dict_by_id(projects,current_activities[ac]['project_id'])
 

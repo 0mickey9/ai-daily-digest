@@ -104,6 +104,7 @@ project_roles = {
     'data-processing': ['data-scientist', 'product-manager'],
 }
 
+names_to_role = {employee['name'] : employee['role'] for employee in employees}
 
 
 import datetime
