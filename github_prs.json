@@ -1,0 +1,23 @@
+[
+  {
+    "title": "welcome: add sign-in cards that name the AI models GitHub Copilot offers",
+    "author": "benibenj",
+    "url": "https://github.com/microsoft/vscode/pull/351875",
+    "merged_at": "2026-12-03",
+    "description": "Adds experimental Welcome page sign-in cards that name GitHub Copilot models. The default sign-in button is unchanged."
+  },
+  {
+    "title": "tests: wait for native browser network filtering",
+    "author": "roblourens",
+    "url": "https://github.com/microsoft/vscode/pull/351846",
+    "merged_at": "2026-12-03",
+    "description": "Makes the browser storage integration test wait until native network filtering is ready before checking isolation."
+  },
+  {
+    "title": "Focus the URL input in new Agents window browser tabs",
+    "author": "kycutler",
+    "url": "https://github.com/microsoft/vscode/pull/351844",
+    "merged_at": "2026-12-03",
+    "description": "Focuses the URL field automatically when opening a new Browser tab from the Agents window's Add Tab menu."
+  }
+]

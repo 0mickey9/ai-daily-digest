@@ -1,8 +1,6 @@
 ## Carl Digest
 
-### Daily digest 
+### Daily digest
 
-2026-10-07
+2026-12-03
 
-- reviewed results of customer activity analysis | score: 5.6579113
-- prepared requirements for the next analytics task | score: 5.278342
