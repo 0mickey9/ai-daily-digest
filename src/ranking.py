@@ -3,9 +3,11 @@ from datetime import datetime
 import json
 from sentence_transformers import SentenceTransformer
 
+from src.models import Activity
+
 model = SentenceTransformer('all-MiniLM-L6-v2')
 
-with open(r'C:\Users\Admin\OneDrive\Desktop\пр пр шкибиди доп\програмування\my ml github projects\ai-daily-digest\github_prs.json', 'r', encoding = 'utf-8') as f:
+with open(r'C:\Users\Admin\OneDrive\Desktop\пр пр шкибиди доп\програмування\my ml github projects\ai-daily-digest\data\github_prs.json', 'r', encoding ='utf-8') as f:
     github_prs = json.load(f)
 
 print(github_prs)
@@ -150,3 +152,50 @@ def get_top_activities_for_all_employees(semantic_weight = 0 , reference_date = 
         top3_dic[employees[em]['name']] = top3
 
     return top3_dic
+
+from models import *
+def ranking_activities(
+        user : UserProfile,
+        activities : list[Activity],
+        top_k : int = 5
+):
+    user_text = user.get_text()
+    user_text_embeddings = model.encode(user_text)
+    activities_text = []
+
+    for activity in activities:
+        activity_get_text = activity.get_text()
+        activities_text.append(activity_get_text)
+    activities_embeddings = model.encode(activities_text)
+
+
+    ranked_activities = []
+    for activity, embedding in zip(activities, activities_embeddings):
+        similarity = get_semantic_similarity(user_text_embeddings, embedding)
+        ranked_activities.append((activity, similarity))
+    ranked_activities.sort(key=lambda x: x[1], reverse=True)
+    return ranked_activities[:top_k]
+
+
+bob = UserProfile(
+    username="Bob",
+    role="Frontend Developer",
+    responsibilities="User interfaces, navigation, browser experience",
+    repositories=["microsoft/vscode"]
+)
+
+denny = UserProfile(
+    username="Denny",
+    role="QA Engineer",
+    responsibilities="Integration testing, bug detection, network isolation",
+    repositories=["microsoft/vscode"]
+)
+
+
+for user in [bob, denny]:
+    print(f"\nRanking for {user.username}:")
+
+    ranked = ranking_activities(user, github_activities)
+
+    for activity, score in ranked:
+        print(activity.id, round(float(score), 4))
