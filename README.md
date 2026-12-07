@@ -1,79 +1,77 @@
 # AI Daily Digest
 
-AI Daily Digest is a system that analyzes employee activities and generates personalized daily updates for each team member. The primary goal is to reduce information overload during daily meetings by highlighting only the most relevant activities for each person.
+AI Daily Digest is a Python prototype that ranks project activity for each employee and writes a short Markdown digest. It combines activity date, team, project-role alignment, and semantic similarity to select up to three relevant activities per employee.
 
-## Features
+## How it works
 
-- **Personalized Ranking**: Uses a combination of semantic similarity and heuristic rules to identify relevant activities.
-- **Semantic Analysis**: Leverages `sentence-transformers` (`all-MiniLM-L6-v2`) to match activity descriptions with employee roles and responsibilities.
-- **Heuristic Scoring**:
-    - **Recency**: Boosts activities created on the reference day.
-    - **Team Alignment**: Higher relevance for activities within the same team.
-    - **Project Relevance**: Considers the employee's role in a specific project.
-- **Markdown Digest Generation**: Automatically generates individual `.md` files for each employee in the `output/` directory.
+1. `src/database.py` reads employee, team, activity, and project records from PostgreSQL.
+2. `src/ranking.py` embeds employee descriptions and activity descriptions with the `all-MiniLM-L6-v2` Sentence Transformers model, then scores and ranks activities.
+3. `src/digest.py` writes one Markdown file per employee to `output/`.
+4. `src/llm.py` can send ranked activities to a local OpenAI-compatible chat-completions endpoint for summarization.
 
-## Project Structure
+The ranking excludes an employee's own activities and activities dated after the reference date. It considers same-day recency, team membership, project-role alignment, and semantic similarity. The current ranking returns at most three activities for each employee.
 
-- `src/`: Core logic of the application.
-    - `main.py`: Entry point to run the digest generation.
-    - `ranking.py`: Logic for scoring and ranking activities.
-    - `digest.py`: Logic for generating Markdown reports.
-    - `database.py`: Database connection and data retrieval from PostgreSQL.
-- `data/`: Documentation and examples of the data structure.
-- `output/`: Generated digests for each employee.
-- `tests/`: Evaluation scripts and test data for ranking accuracy.
+## Requirements
 
-## Getting Started
+- Python
+- PostgreSQL with the tables described below
+- The packages listed in `requirements.txt`
+- A local chat-completions service at `http://127.0.0.1:8080` when using the LLM summarization path in `src/main.py`
 
-### Prerequisites
+Install the Python dependencies in your environment with:
 
-- Python 3.8 or higher
-- PostgreSQL database
+```bash
+python -m pip install -r requirements.txt
+```
 
-### Installation
+The first ranking run may download the `all-MiniLM-L6-v2` model.
 
-1. Clone the repository:
-   ```bash
-   git clone https://github.com/your-username/ai-daily-digest.git
-   cd ai-daily-digest
-   ```
+## Database configuration
 
-2. Install the required dependencies:
-   ```bash
-   pip install -r requirements.txt
-   ```
+Create a `.env` file in the project root with PostgreSQL connection settings:
 
-3. Set up your environment variables:
-   Create a `.env` file in the root directory and add your database credentials:
-   ```env
-   DB_HOST=your_host
-   DB_NAME=your_db_name
-   DB_USER=your_user
-   DB_PORT=your_port
-   DB_PASSWORD=your_password
-   ```
+```dotenv
+DB_HOST=localhost
+DB_NAME=your_database
+DB_USER=your_user
+DB_PORT=5432
+DB_PASSWORD=your_password
+```
 
-### Usage
+The database connection is opened when `src/database.py` is imported. The implementation expects these tables and reads their columns in the order shown:
 
-To generate the daily digests, run:
+| Table | Expected columns |
+| --- | --- |
+| `employees` | `id`, `name`, `role`, `team` |
+| `teams` | `id`, `name` |
+| `activities` | `id`, `creator_id`, `project_id`, `description`, `created_at` |
+| `projects` | `id`, `name`, `description` |
+
+Employee roles, employee descriptions, and project-to-role mappings are currently defined in the Python source. Project names in the database must match the names used by those mappings.
+
+## Running
+
+The current entry point is:
 
 ```bash
 python src/main.py
 ```
 
-The generated files will be saved in the `output/` directory as `[employee_name]_digest.md`.
+Before running it, note that `src/ranking.py` loads `github_prs.json` using an absolute path from the original development machine. Update that path in the source to point to this repository's `github_prs.json` on your system. The entry point also uses a reference date hard-coded in `src/main.py`, writes digests to `output/`, and calls the local chat-completions service for a summary.
 
-## Data Model
+The ranking and digest functions can also be called from Python directly. `get_top_activities_for_all_employees` accepts an optional reference date and activity list; `generate_digest` writes the selected activities for one employee.
 
-The system operates on the following entities:
-- **Employee**: ID, Name, Role, Team.
-- **Activity**: ID, Creator, Project, Description, Timestamp.
-- **Project**: ID, Name, Description.
-- **Team**: ID, Name.
+## Project layout
+
+- `src/database.py` — PostgreSQL loading and employee/project metadata
+- `src/ranking.py` — semantic embeddings and relevance scoring
+- `src/digest.py` — Markdown digest writing
+- `src/llm.py` — local chat-completions integration
+- `src/main.py` — current end-to-end entry point
+- `data/` — sample data and data-model notes
+- `tests/` — ranking and LLM evaluation scripts and fixtures
+- `output/` — example generated digests
 
 ## License
 
-This project is licensed under the MIT License - see the LICENSE file for details.
-
-
-
+This project is distributed under the MIT License. See [LICENSE.md](LICENSE.md).
