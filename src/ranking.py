@@ -192,10 +192,10 @@ denny = UserProfile(
 )
 
 
-for user in [bob, denny]:
-    print(f"\nRanking for {user.username}:")
-
-    ranked = ranking_activities(user, github_activities)
-
-    for activity, score in ranked:
-        print(activity.id, round(float(score), 4))
+# for user in [bob, denny]:
+#     print(f"\nRanking for {user.username}:")
+#
+#     ranked = ranking_activities(user, github_activities)
+#
+#     for activity, score in ranked:
+#         print(activity.id, round(float(score), 4))

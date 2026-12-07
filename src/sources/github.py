@@ -75,9 +75,6 @@ def fetch_pull_requests(    repository : str,
         if 'next' not in response.links:
             break
         page += 1
-        print("Authenticated:", bool(token))
-        print("Rate limit:", response.headers.get("X-RateLimit-Limit"))
-        print("Remaining:", response.headers.get("X-RateLimit-Remaining"))
     return activities
 activities = fetch_pull_requests(
     "microsoft/vscode",
