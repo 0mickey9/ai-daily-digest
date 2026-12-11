@@ -32,7 +32,6 @@ bob = UserProfile(
     responsibilities="User interfaces, navigation, browser experience",
     repositories=["microsoft/vscode"]
 )
-
 digest = generate_user_digest(
     bob,
     "2026-12-03",

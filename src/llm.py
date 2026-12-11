@@ -140,8 +140,11 @@ def print_llm_summary():
 
 def build_activity_prompt(
         user: UserProfile,
-        activity: Activity
+        activity: Activity,
+        description: str | None = None
 ) -> str:
+    if description is None:
+        description = activity.description
     prompt = f"""
     <recipient>
     Role: {user.role}
@@ -154,7 +157,7 @@ def build_activity_prompt(
     Author: {activity.author}
     Status: merged
     Merged at: {activity.merged_at}
-    Description: {activity.description}
+    Description: {description}
     </pull_request>
 """
     return prompt.strip()
@@ -164,8 +167,9 @@ def generate_activity_summary(
         activity: Activity
 ) -> str:
     url = "http://127.0.0.1:8080/v1/chat/completions"
-
-    activity_message = build_activity_prompt(user, activity)
+    budget = calculate_token_budget(user,activity)
+    truncated_text = truncate_text(activity.description, budget)
+    activity_message = build_activity_prompt(user, activity,truncated_text)
     payload = {
         "messages" : [
             {
@@ -180,10 +184,63 @@ def generate_activity_summary(
     "temperature" : 0.1,
     "max_tokens" : 256
     }
+    formatted_prompt = apply_chat_template(payload["messages"])
+    prompt_tokens = len(tokenize(formatted_prompt))
+    print("Prompt tokens:", prompt_tokens)
+    print("Output budget:", payload["max_tokens"])
+    print("Total:", prompt_tokens + payload["max_tokens"])
+    if prompt_tokens + payload["max_tokens"] > 4096:
+        raise ValueError("Too many tokens.")
     response = requests.post(url, json=payload, timeout=60)
     response.raise_for_status()
+    print("Actual prompt tokens:",
+          response.json()["usage"]["prompt_tokens"])
     return response.json()['choices'][0]['message']['content']
 
-if __name__ == "__main__":
 
-    print_llm_summary()
+def tokenize(text: str) -> list[int]:
+    response = requests.post("http://127.0.0.1:8080/tokenize", json={'content' : text}, timeout=60)
+    response.raise_for_status()
+    return response.json()['tokens']
+
+def detokenize(tokens: list[int]) -> str:
+    response = requests.post(
+        "http://127.0.0.1:8080/detokenize", json={'tokens' : tokens}, timeout=60 )
+    response.raise_for_status()
+    return response.json()['content']
+
+def truncate_text(text: str, max_length: int) -> str:
+    text_tokens = tokenize(text)
+    if max_length < 0:
+        raise ValueError("Token budget cannot be negative")
+    if len(text_tokens) > max_length:
+        text_tokens = text_tokens[:max_length]
+        return detokenize(text_tokens)
+    return text
+
+def calculate_token_budget(
+        user: UserProfile,
+        activity: Activity,
+        context_window: int = 4096,
+        max_output_tokens: int = 256,
+        safety_margin: int = 100,
+) -> int:
+    prompt = build_activity_prompt(user, activity, '')
+    tokens = tokenize(prompt)
+    system_tokens = len(tokenize(ACTIVITY_SYSTEM_PROMPT))
+    remainder = context_window - len(tokens) - safety_margin - max_output_tokens - system_tokens
+    if remainder < 0:
+        raise ValueError("Not enough context space")
+    return remainder
+
+def apply_chat_template(messages : list[dict]) -> str:
+    response = requests.post(
+        "http://127.0.0.1:8080/apply-template",
+        json={'messages' : messages},
+        timeout=60
+    )
+    response.raise_for_status()
+    return response.json()['prompt']
+
+if __name__ == "__main__":
+    pass
