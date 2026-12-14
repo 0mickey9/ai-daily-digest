@@ -3,27 +3,26 @@ from datetime import datetime
 import requests
 import os
 from dotenv import load_dotenv
+from src.config import (GITHUB_API_URL, GITHUB_TIMEOUT, GITHUB_PER_PAGE, GITHUB_SEARCH_LIMIT)
 
-
-
-
-url = "https://api.github.com/search/issues"
-
-params = {
-    "q": "repo:microsoft/vscode is:pr is:merged merged:2026-12-03",
-    "per_page": 10
-}
-
-response = requests.get(url, params=params, timeout=30)
-
-data = response.json()
-
-pr = data["items"][0]
-
-print(pr["title"])
-print(pr["user"]["login"])
-print(pr["pull_request"])
-print(pr["body"])
+def convert_github_prs(github_prs : list[dict]) -> list[Activity]:
+    activities = []
+    for pr in github_prs:
+        parts = pr["url"].split("/")
+        repository = '/'.join(parts[3:5])
+        id = '/'.join(parts[3:5]) + '#' + str(parts[6])
+        activity = Activity(
+            id = id,
+            source = "github",
+            repository = repository,
+            title=pr["title"],
+            description = pr['description'],
+            author = pr['author'],
+            merged_at = datetime.fromisoformat(pr['merged_at']),
+            url = pr['url'],
+        )
+        activities.append(activity)
+    return activities
 
 def fetch_pull_requests(    repository : str,
                             start_date : str,
@@ -43,22 +42,24 @@ def fetch_pull_requests(    repository : str,
 
         parameters = {
             "q": f"repo:{repository} is:pr is:merged merged:{start_date}..{end_date}",
-            "per_page": 20,
+            "per_page": GITHUB_PER_PAGE,
             "page": page,
         }
-        url = "https://api.github.com/search/issues"
-        try:
-            response = requests.get(url,headers=headers, params = parameters, timeout=30)
-            response.raise_for_status()
-            data = response.json()
-        except requests.exceptions.Timeout :
-            print("Timeout error")
-        except requests.exceptions.ConnectionError :
-            print("Connection error")
-        except requests.exceptions.HTTPError :
-            print("HTTP error")
-        except requests.exceptions.JSONDecodeError:
-            print("JSON decode error")
+        url = GITHUB_API_URL
+        response = requests.get(
+            url,
+            headers=headers,
+            params=parameters,
+            timeout=GITHUB_TIMEOUT
+        )
+        response.raise_for_status()
+        data = response.json()
+        if data["incomplete_results"]:
+            raise RuntimeError("GitHub search returned incomplete results")
+        if data["total_count"] > GITHUB_SEARCH_LIMIT:
+            raise RuntimeError(
+                "The selected date range is too large. "
+                "Please reduce the date range and try again.")
 
         for pr in data["items"]:
             activity = Activity(
@@ -76,9 +77,12 @@ def fetch_pull_requests(    repository : str,
             break
         page += 1
     return activities
-activities = fetch_pull_requests(
-    "microsoft/vscode",
-    "2026-12-03",
-    "2026-12-03"
-)
 
+if __name__ == "__main__":
+    activities = fetch_pull_requests(
+        "microsoft/vscode",
+        "2026-12-03",
+        "2026-12-03"
+    )
+
+    print(len(activities))

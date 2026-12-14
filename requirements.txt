@@ -1,4 +1,6 @@
-numpy
-psycopg2-binary
-python-dotenv
-sentence-transformers
+numpy==2.5.3
+python-dotenv==1.2.4
+requests==2.34.2
+sentence-transformers==6.1.0
+torch==2.14.1
+transformers==5.18.0

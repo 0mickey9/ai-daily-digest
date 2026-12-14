@@ -32,12 +32,14 @@ bob = UserProfile(
     responsibilities="User interfaces, navigation, browser experience",
     repositories=["microsoft/vscode"]
 )
-digest = generate_user_digest(
-    bob,
-    "2026-12-03",
-    "2026-12-03",
-    top_k=2
-)
 
-for item in digest:
-    print(item)
+if __name__ == "__main__":
+    digest = generate_user_digest(
+        bob,
+        "2026-12-03",
+        "2026-12-03",
+        top_k=2
+    )
+
+    for item in digest:
+        print(item)

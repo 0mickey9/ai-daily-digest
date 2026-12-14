@@ -1,0 +1,1552 @@
+id,title,description,merged_at,url
+microsoft/vscode#352050,Name the model router on a turn sent while the picker shows a stand-in,"<!-- Thank you for submitting a Pull Request. Please:
+* Read our Pull Request guidelines:
+  https://github.com/microsoft/vscode/wiki/How-to-Contribute#pull-requests
+* Associate an issue with the Pull Request.
+* Ensure that the code is up-to-date with the `main` branch.
+* Include a description of the proposed changes and how to test them.
+-->
+
+Part of #349955. Follow-up to #351919.
+
+### Problem
+
+A chat on a remote agent host runs on a model router. The connection drops for longer than the host keeps a client's registrations, so on reconnect the host has no router until the window registers it again. Meanwhile the model picker shows a stand-in.
+
+A message sent in that moment did not go out on the stand-in, which is intended: `getSelectedModelRequestOptions` leaves the model off the turn so that the host keeps the model its session is on. But a model router is picked anew for each turn and is not that model. The host routes only a turn that names the router, so this turn skipped the router and ran on the model the previous route had picked. Nothing in the chat said so.
+
+For a router that picks once and keeps its route, the next routed turn then picked again, since the turn before it had no route.
+
+### Change
+
+When the picker shows a stand-in and the chat is meant to run on a model router, the turn names the router.
+
+The window does not wait for the registration. On reconnect the registration is sent before the user can send a message, and the host already makes a turn that names a router wait until it has read its routers.
+
+Other models are unchanged: a turn still names no model, and the host keeps the session's model.
+
+### What a user sees
+
+| Case | Before | After |
+| --- | --- | --- |
+| Send while the picker shows a stand-in, router registered again a moment later | Runs on the previous route's model, not routed | Routed |
+| Send while the picker shows a stand-in, router never comes back | Runs on the previous route's model, not routed | The turn fails: ""This chat's model router is no longer available on this agent host. Choose another model, or reconnect the window that provides the router."" |
+
+### How to test
+
+1. Turn on `chat.copilot.modelRouter.enabled` and have a router in `~/.agents/model-routers/` that switches route per turn.
+2. In the Agents window, start a chat on a remote agent host with that router and send a turn.
+3. Break the connection to the host for more than 30 seconds, then restore it.
+4. While the picker shows another model than the router, send a message that suits a different route.
+5. The turn shows the router's pick. Before this change it showed none and ran on the first turn's model.
+
+### Validation
+
+- `./scripts/test.sh --reporter dot --run src/vs/workbench/contrib/chat/test/browser/widget/chatWidget.test.ts`: 204 passing, 4 pending. The two new scenarios fail without the change.
+- `pnpm run typecheck-client`: passed.
+- `pnpm run oxlint` on the two changed files: passed.
+- Live, in an Agents window against a second agent host on the same machine over WebSocket, through a proxy that drops the connection and holds frames back:
+  - Before: with the registration held back so the stand-in stayed on screen, the turn carried no model and ran unrouted. A control turn with no drop was routed.
+  - After: the same steps carried the router, and the host routed the turn to another route. The registration and the turn were released to the host together.
+  - After, with the registration never delivered: the turn failed with the message above.
+  - A window reload is not affected, before or after: a message sent before the chat's history loaded named the router.
+
+### Not covered
+
+- Other clients of a host. A turn from any client that names no model still skips the router; this changes only what VS Code sends.
+- A new chat started while a stand-in shows. It has no model of its own to keep and goes out on the model the picker shows.
+- Not tested over SSH, a tunnel, WSL or a dev container, nor in an editor window.
+",2026-12-04T20:21:39+00:00,https://github.com/microsoft/vscode/pull/352050
+microsoft/vscode#351664,Distinguish load and compute diff fallbacks in telemetry,"<!-- Thank you for submitting a Pull Request. Please:
+* Read our Pull Request guidelines:
+  https://github.com/microsoft/vscode/wiki/How-to-Contribute#pull-requests
+* Associate an issue with the Pull Request.
+* Ensure that the code is up-to-date with the `main` branch.
+* Include a description of the proposed changes and how to test them.
+-->
+
+Splits `DiffFallbackReason`'s `'error'` value into `'load'` and `'compute'` so `diffEditor.computeDiff` telemetry distinguishes `@vscode/diff` load failures (for example after an in-place Linux package upgrade, see #351440) from runtime errors thrown during `computeDiff`.
+
+### Changes
+- `src/vs/editor/common/diff/documentDiffProvider.ts`: change `DiffFallbackReason` from `'error' | 'invalid'` to `'load' | 'compute' | 'invalid'`.
+- `src/vs/editor/common/diff/linesDiffWithFallback.ts`: report `'load'` when resolving the package fails and `'compute'` when `computeDiff` throws.
+- `src/vs/editor/browser/widget/diffEditor/diffProviderFactoryService.ts`: update the `fallback` telemetry field description.
+- `src/vs/editor/test/common/services/editorWebWorker.test.ts`: update unit tests for `'load'` and `'compute'`.
+
+### Validation
+- `coreTypecheck` (tsgo on `src/tsconfig.json`): passed.
+- `node build/hygiene.ts src/vs/editor/common/diff/documentDiffProvider.ts src/vs/editor/common/diff/linesDiffWithFallback.ts src/vs/editor/browser/widget/diffEditor/diffProviderFactoryService.ts src/vs/editor/test/common/services/editorWebWorker.test.ts`: passed (4 files, 0 issues).
+- `.\scripts\test.bat --run src/vs/editor/test/common/services/editorWebWorker.test.ts`: passed (30 passing).",2026-12-03T13:24:40+00:00,https://github.com/microsoft/vscode/pull/351664
+microsoft/vscode#350340,agentHost: support remote plugin management over AHP,"<!-- Thank you for submitting a Pull Request. Please:
+* Read our Pull Request guidelines:
+  https://github.com/microsoft/vscode/wiki/How-to-Contribute#pull-requests
+* Associate an issue with the Pull Request.
+* Ensure that the code is up-to-date with the `main` branch.
+* Include a description of the proposed changes and how to test them.
+-->
+
+Fixes #349560.
+
+## Changes
+
+Remote editor windows lack the native plugin-management methods, so installation fails before reaching the runtime. Route these operations through nine typed `vscode/...` extension requests over the existing AHP connection, and migrate the local workbench to the same requests over MessagePort.
+
+- Advertise support with `vscode.pluginManagement` in initialization metadata. Older or alternate hosts that omit it retain unavailable native management methods.
+- Support marketplace list/add/browse/refresh/remove and plugin install/inventory/uninstall/enablement, preserving the existing runtime implementation and policy enforcement.
+- Validate request and response data, retain exact backend session/chat identities, and map installed-content URIs through the owning connection.
+- The local client waits for cold startup and successful recovery before invoking plugin operations.
+- Opt local ingress into only plugin management while keeping other host-control extensions disabled. This includes the token-authenticated external local socket used by local clients and remote editors reusing a shared desktop host, as well as MessagePort.
+- Restricted relay connections cannot advertise or invoke these operations. Administrative IPC remains separate.
+- Remove this PR's earlier separate management WebSocket subprotocol, HTTP capability header, and remote-server IPC forwarding.
+
+These are optional VS Code protocol extensions, not new standardized AHP actions. The shared AHP client owns the nine requests. Additional remote Agents-window marketplace UI integration, connector management, MCP installation, and changes to native plugin enablement ownership are outside this change.
+
+## Validation
+
+Validation on Windows:
+
+- `pnpm run typecheck-client` — passed.
+- `pnpm run build-fast` — passed, including client and extensions.
+- `pnpm run valid-layers-check` — passed for the AHP transport migration.
+- Directly affected unit suites after local migration — **1,167 passed, 1 pending**:
+
+```powershell
+.\scripts\test.bat --run src\vs\platform\agentHost\test\electron-browser\localAgentHostService.test.ts --run src\vs\platform\agentHost\test\node\protocolServerHandler.test.ts --run src\vs\platform\agentHost\test\electron-browser\agentHostProtocolClient.test.ts --run src\vs\workbench\services\agentHost\test\browser\editorRemoteAgentHostServiceClient.test.ts --run src\vs\workbench\contrib\chat\test\browser\agentSessions\agentHost\agentHostCustomizationMarketplaceInstallProvider.test.ts --reporter dot
+```
+
+- File-scoped hygiene, formatting, and oxlint — passed for the five TypeScript files changed by the local migration. The following was run before staging:
+
+```powershell
+$files = @(git diff --name-only -- '*.ts')
+node build\hygiene.ts @files
+```
+
+Tests cover all nine extension requests, absent/malformed capabilities, restricted connections, invalid inputs/results, runtime error propagation, resource mapping across local/remote/editor/strict mappers, cold local startup, recovery after initial connection failure, terminal states, and the narrow local ingress opt-in without enabling unrelated administration.
+
+### Live validation of the current AHP implementation
+
+Source Code OSS 1.150.0 on Windows passed:
+
+- Local editor window: add a marketplace, browse/install `agent-sdk-dev`, read installed inventory, globally enable/disable/re-enable, and uninstall.
+- Source-based TestResolver remote editor window: browse/install the same plugin, read inventory with a mapped remote content path, globally enable/disable/re-enable, uninstall and verify Install is offered again, refresh the marketplace, and remove it.
+
+The test runtime home was isolated; the plugin was uninstalled, the test marketplace removed, and test processes and temporary state cleaned up.
+
+Not live-tested: WSL-native, SSH to another machine, containers, the Agents window, repository-scoped enablement, or executing plugin contributions in a model turn.
+
+To manually test, use a local Code OSS window or a source-based TestResolver remote window. Open Chat Customizations, choose Plugins > Manage Marketplaces > Add Marketplace, and add `anthropics/claude-code`. Browse and install `agent-sdk-dev`, verify it in User inventory, toggle its global enablement, then uninstall it and remove the marketplace.
+",2026-12-03T08:34:02+00:00,https://github.com/microsoft/vscode/pull/350340
+microsoft/vscode#351789,sessions: hide the comparison header when its sessions are marked done,"<!-- Thank you for submitting a Pull Request. Please:
+* Read our Pull Request guidelines:
+  https://github.com/microsoft/vscode/wiki/How-to-Contribute#pull-requests
+* Associate an issue with the Pull Request.
+* Ensure that the code is up-to-date with the `main` branch.
+* Include a description of the proposed changes and how to test them.
+-->
+
+Fixes #351791
+
+**Mark All as Done** could hide every participant in a comparison but leave its header behind while the host confirmed the archive. The list now hides the header along with the last participant. If an archive fails, the header returns with the session. This changes presentation only: confirmation, Undo, and manually created groups are unchanged.
+
+To try it, start a model comparison, click the checkmark on its group, and confirm. The header should disappear with the sessions. Choose **Undo** to bring them back together.
+
+The new regression test failed before the fix with the header still visible. Validation:
+
+- `corepack pnpm run compile-client` — passed.
+- `./scripts/test.sh --run src/vs/sessions/contrib/sessions/test/browser/sessionsList.test.ts --run src/vs/sessions/contrib/sessions/test/browser/sessionsArchiveActions.test.ts --run src/vs/workbench/contrib/sessions/test/browser/views/sessionsListModel.test.ts --grep 'comparison|Bulk archive undo|SessionsListModel' --reporter dot` — 155 passed.
+- `corepack pnpm run oxlint src/vs/workbench/contrib/sessions/browser/views/sessionsListModel.ts src/vs/sessions/contrib/sessions/test/browser/sessionsList.test.ts` — passed.
+
+",2026-12-03T16:10:29+00:00,https://github.com/microsoft/vscode/pull/351789
+microsoft/vscode#351773,sessions: stop keeping the new session fade-in applied after it ends,"<!-- Thank you for submitting a Pull Request. Please:
+* Read our Pull Request guidelines:
+  https://github.com/microsoft/vscode/wiki/How-to-Contribute#pull-requests
+* Associate an issue with the Pull Request.
+* Ensure that the code is up-to-date with the `main` branch.
+* Include a description of the proposed changes and how to test them.
+-->
+
+On Windows, the Agents window's new session composer (the session pickers, the notices and the input) draws its text with grayscale antialiasing instead of ClearType (subpixel) antialiasing. This PR brings back ClearType once the composer's fade-in animation has finished.
+
+### Before and after
+
+Windows at 200% display scale, Dark 2026 theme, after the fade-in has finished. The image shows the word ""This"" from the ""This Computer"" picker before and after the change, zoomed 12× so that every screen pixel is one square:
+
+- **Before (grayscale):** the pixels on the glyph edges are only shades of gray.
+- **After (ClearType):** the pixels on the glyph edges are blue on one side and orange on the other, because ClearType draws each glyph at the level of the red, green and blue subpixels.
+
+![Before and after, zoomed 12×: the word ""This"" from the session picker row. Before, its edges are gray; after, they are blue and orange.](https://gist.githubusercontent.com/alexdima/dafbb2787a4c14c05e5f2a441c584202/raw/lcd2-picker-zoom.png)
+
+Across the whole picker row, the share of glyph edge pixels that have color went from 0% to 68%.
+
+At normal size the composer looks the same as before; only the antialiasing changes:
+
+![The new session composer after the change, at normal size](https://gist.githubusercontent.com/alexdima/dafbb2787a4c14c05e5f2a441c584202/raw/lcd2-context.png)
+
+While the input has focus, the composer still loses ClearType for a separate reason. #351774 fixes that.
+
+### Why the text was grayscale
+
+Chromium only draws ClearType text into a compositor layer that has an opaque background.
+
+- The composer fades in with the `chat-full-welcome-fade-in` animation, which used `animation-fill-mode: both`.
+- With a forwards fill, the finished animation stays in effect for as long as the element exists, and Chromium keeps an element with an active opacity or transform animation in a compositor layer of its own.
+- That layer has a transparent background, so the composer's text never got ClearType.
+
+The fix fills the animation `backwards` only:
+
+- The `to` keyframe (`opacity: 1; transform: translateY(0)`) is the element's resting style, so nothing moves or changes when the animation ends.
+- During the start delay, `backwards` still applies the `from` keyframe, so the composer doesn't flash in before it animates.
+
+A comment in `chatInput.css` that described the transform the animation used to leave behind is updated.
+
+### Why nothing else changes
+
+- **Same animation.** It keeps its keyframes, duration, delay and start pose.
+- **Same stacking.** `.new-chat-input-container` keeps `position: relative; z-index: 1`, so it is still a stacking context above the session controls row, and overlays opened inside the input behave as before.
+
+### How to test
+
+On Windows with ClearType on:
+
+1. Open a new session in the Agents window. The composer fades in as before.
+2. Once it has finished, take a screenshot and zoom into the picker row (""This Computer"", the folder, the agent): the glyph edges have blue and orange pixels.
+
+### Validation
+
+- `scripts\test.bat --run src/vs/workbench/contrib/sessions/test/browser/chat/nestedChatComposer.test.ts --run src/vs/sessions/contrib/mobile/test/browser/mobileComposerPresentation.test.ts`: 54 passing.
+- `pnpm run stylelint`: passed.
+
+### Series
+
+One of five PRs that restore ClearType text in the Agents window on Windows. Each can be reviewed and merged on its own, except that the third is stacked on the second.
+
+1. #351772: chat transcript
+2. #351773: new session composer, after its fade-in (this PR)
+3. #351774: new session composer, while the input has focus
+4. #351775: command center title and customization counts
+5. #351776: permission summary and ghost notification buttons
+
+<sub>🤖 Authored with GitHub Copilot on behalf of @alexdima.</sub>
+",2026-12-03T21:15:20+00:00,https://github.com/microsoft/vscode/pull/351773
+microsoft/vscode#351764,"editor: editorView canvas size, notebook cells and the wordWrapColumn highlight (adopts @vscode/editor-view 0.0.7)","<!-- Thank you for submitting a Pull Request. Please:
+* Read our Pull Request guidelines:
+  https://github.com/microsoft/vscode/wiki/How-to-Contribute#pull-requests
+* Associate an issue with the Pull Request.
+* Ensure that the code is up-to-date with the `main` branch.
+* Include a description of the proposed changes and how to test them.
+-->
+
+Fixes #351726. Part of #351651 and #351522.
+
+editorView fixes that adopt `@vscode/editor-view` 0.0.7. Six commits:
+
+- **`fe25685`: size the editorView canvas in the device pixels it is shown in.** At a fractional display scale, the browser shows a canvas in its box snapped to device pixels, which can be a pixel more or less than its CSS size times the scale, depending on where the editor sits. The editorView canvas's backing store was that size rounded, so the canvas could be stretched by a pixel: text blurred, and subpixel (ClearType) text's color stripes no longer fell on the display's. At 175%, a 901px editor starting on half a device pixel was shown in 1576 device pixels from a 1577-pixel canvas. The backing store now takes the size `ResizeObserver` reports in device pixels (`observeDevicePixelDimensions`). It reports after layout and before paint, so a frame drawn at the rounded size is drawn again at the observed one before it shows. Where the browser can't report it, sizes are rounded as before. The adapter's README describes it under ""Canvas size"".
+- **`536473d`: show line numbers and the cell background in notebook cells (#351726).** Notebook code cells lost their line numbers, and their text area was painted in `editor.background` instead of `notebook.cellEditorBackground`. The canvas draws the line numbers and backgrounds under the editor's DOM layers, which it keeps transparent, but `notebook.css` also paints `.margin-view-overlays`, which sat on top of the canvas's gutter. That layer is now transparent too, and notebook cell editors (code, markdown and the focused-editor pool) pass their background as `editorViewBackgrounds`, as peek views do. Where the theme doesn't define the color (High Contrast), the canvas falls back to `editor.background`, as `notebook.css` does.
+- **`ae31393`: highlight only the cursor's row of a line wrapped at `wordWrapColumn` (#351522, item 19).** The DOM's current-line highlight fills every row of a wrapped line only when the editor wraps at the viewport (`wordWrap` `on` or `bounded`). The adapter now sends `highlightWrappedLines` from `layoutInfo.isViewportWrapping`.
+- **`ccbca46`: point the editorView setup at 0.0.7** in the adapter's README.
+- **`2879afa`: pin a distro that ships 0.0.7:** microsoft/vscode-distro `df9cae6`, the merge of microsoft/vscode-distro#1506. Its parent is `main`'s pin, `0b2ad4d`, so nothing else in the distro changes. 0.0.7 draws the surface at the size it's given and reads `highlightWrappedLines`; 0.0.6 failed wgpu's scissor check on a surface a pixel smaller than the rounded size. (`0fab3f8` merges `main`, whose distro pin moved since the branch was cut.)
+- **`f8186fa`: read the canvas's device pixels on CSS resizes too.** Found by Copilot code review: the device-pixel observer reports only changes of that box, and zoomed out (a ratio below 1) a CSS resize can keep the box while the new size rounds to another, leaving the canvas stretched. A second `ResizeObserver` on the canvas's CSS box reads the device-pixel box from its entries.
+
+### How to test
+
+1. On Windows at 125% or 175% display scaling, with `""editor.experimentalGpuAcceleration"": ""editorView""` and 0.0.7, drag the sidebar's edge a pixel at a time: the editor's text stays as sharp at every width.
+2. Open a `.ipynb` with `""notebook.lineNumbers"": ""on""`: code cells show their line numbers, and the cell is one color, in Dark Modern and in High Contrast.
+3. Set `""editor.wordWrap"": ""wordWrapColumn""` and `""editor.wordWrapColumn"": 20`, and put the cursor on a line that wraps: only the cursor's row is highlighted, as with `""off""`.
+
+What I checked:
+
+- Canvas size: the screen against the canvas's own pixels at 175% and 125%, with the editor moved and resized so that it starts on each quarter of a device pixel. Before, two of the placements were stretched (45k and 27k pixels differed); after, no pixel differs in any of them. Zoomed out at 0.8333, over 48 one-pixel width steps from four positions: 4 stretched (about 23k pixels each) before `f8186fa`, none after.
+- Notebook cells: Code OSS on macOS with Dark Modern and High Contrast. The cell shows its line numbers, and its gutter, text area and padding are all the cell's color (`#181818`), where the text area was the editor's (`#1f1f1f`).
+- `wordWrapColumn`: a side-by-side pixel comparison of the DOM and editorView editors at a real device scale of 2, which fails with the previous adapter and matches with this one.
+- `npm run precommit` (hygiene, including oxlint) passes on each commit. `tsc` reports no errors in the changed files.
+
+🤖 Authored with GitHub Copilot on behalf of @alexdima.
+
+",2026-12-03T20:31:48+00:00,https://github.com/microsoft/vscode/pull/351764
+microsoft/vscode#351702,Chat: hash custom tool names in editor tool telemetry,"<!-- Thank you for submitting a Pull Request. Please:
+* Read our Pull Request guidelines:
+  https://github.com/microsoft/vscode/wiki/How-to-Contribute#pull-requests
+* Associate an issue with the Pull Request.
+* Ensure that the code is up-to-date with the `main` branch.
+* Include a description of the proposed changes and how to test them.
+-->
+
+Custom MCP and third-party tool names are now reported as `sha256:<hex>` in the editor's `languageModelToolInvoked.toolId`, `chat.toolApproval.toolId`, and Copilot Chat's standard `toolCallDetails.toolCounts`. Built-in tools stay readable. For example, two calls to the same custom tool now appear under one hashed key with a count of two rather than under its raw name.
+
+Stacked on #349551. This follow-up covers the editor counterparts of those Agent Host events, not every event in the extension that carries a tool name.
+
+**Manual verification:** In Code OSS Local Chat, read a file with a built-in tool, call a synthetic MCP tool twice, and invoke a third-party tool that throws. The local workbench and extension-host telemetry logs showed the readable built-in ID, matching SHA-256 digests for the custom tools, a count of two for the MCP tool, and an error result for the failing extension tool.
+
+Focused tests on the editor changes before stacking:
+- `scripts\test.bat --run src\vs\workbench\contrib\chat\test\browser\tools\languageModelToolsService.test.ts --reporter dot` — passed (172 tests).
+- From `extensions\copilot`: `node node_modules\vitest\vitest.mjs run --pool=forks src\extension\prompt\node\test\telemetry.spec.ts` — passed (23 tests).",2026-12-03T17:08:00+00:00,https://github.com/microsoft/vscode/pull/351702
+microsoft/vscode#351644,Let a Microsoft default account answer as its linked GitHub account,"<!-- Thank you for submitting a Pull Request. Please:
+* Read our Pull Request guidelines:
+  https://github.com/microsoft/vscode/wiki/How-to-Contribute#pull-requests
+* Associate an issue with the Pull Request.
+* Ensure that the code is up-to-date with the `main` branch.
+* Include a description of the proposed changes and how to test them.
+-->
+
+Fixes #351643
+
+Stacked on #351549, which gives such an account the linked GitHub account's plan and policy. This is the second layer: only its own commit is in the diff.
+
+## What a user sees
+
+Only with `chat.agentHost.copilot.m365.enabled` on, for a person signed in to Copilot with a Microsoft account that runs on GitHub Copilot through a linked GitHub account, and only when the GitHub authentication extension already has that link. Nothing changes for anyone else.
+
+| | Before | After |
+|---|---|---|
+| Agents account panel: plan, usage, dashboard | Not shown | Shown, as for a GitHub account |
+| Agents account panel: the icon when no picture is loaded | A person | The GitHub mark, beside the Microsoft account's name |
+| Agents account panel: the line ""Signed in as (name) with Microsoft"" | Shown | Not shown: the dashboard takes its place. The title bar still says it |
+| Pull requests, issues, checks and other repository data | From a separate GitHub account when one is signed in, else a sign-in is asked for | From the linked GitHub account |
+| Cloud sessions, the cloud repository picker, connectors, GitHub environments | ""Sign in with a GitHub account"" | Work with the linked GitHub account |
+| The welcome greeting | No name from GitHub | The first name of the linked account's GitHub profile |
+| A device that allows AI features only for approved organizations: a member of one | Refused as the wrong provider | Let through |
+| The same device: not a member, or a Microsoft account without a link | Refused | Refused |
+| The name and picture in the title bar | The Microsoft account's | Unchanged |
+| The Microsoft account runs on Microsoft 365 Copilot, or has no link | | Unchanged |
+
+So until a later change shows the GitHub login and picture, the Agents account panel of such a person is a GitHub account's panel under the Microsoft account's name.
+
+## The contract
+
+One optional member is added to `IDefaultAccount`, and `asGitHubAccount` is its only reader.
+
+| | |
+|---|---|
+| `IDefaultAccount.linkedGitHubAccount?` (new) | The GitHub account linked to a Microsoft account on GitHub Copilot: provider, name, session id and `enterprise`. Written in one place, where the default account service already has the linked account's data in hand. Absent on a GitHub account, on a Microsoft account without a link, and on one that runs on Microsoft 365 Copilot. |
+| `asGitHubAccount(account)` (changed) | No account: `undefined`. A GitHub account: itself. A Microsoft account with a linked GitHub account: that linked account. A Microsoft account without one: `undefined`. |
+
+No reader of the accessor changes. No new state, event, setting or service member. The type does not leave the window.
+
+## What this changes
+
+- `src/vs/base/common/defaultAccount.ts`: the member and the accessor.
+- `src/vs/workbench/services/accounts/browser/defaultAccount.ts`: the member is written with the linked data. Because the member now says which Microsoft account carries linked data, `carriesGitHubPolicy` (added in #351549) goes: the policy state and the kept data read the accessor. When the Microsoft account's own lookup fails, a linked Microsoft account stays the default account instead of going on to the GitHub path, where another signed-in GitHub account could have replaced it.
+- `src/vs/workbench/services/policies/common/accountPolicyService.ts`: the approved-organizations check compares the provider of the account's GitHub account with the configured one. The organizations come from the linked account's entitlements, which #351549 puts on the account. The linked account names the provider its data came from, so data kept after the configured GitHub provider is switched is refused as the wrong provider the next time the check is evaluated.
+- `src/vs/workbench/services/chat/common/chatEntitlementService.ts`: the request that signs a person up for Copilot Free falls back to every session of the provider when the default account's own session is missing. A Microsoft default account was kept out of that fallback and still is: with a linked account it gets that account's sessions only, also when there are none.
+
+## What reads the accessor
+
+Every caller was read. Those that use a GitHub session ask the provider for its sessions and take the one whose id is the account's, so they get the linked session and never a separate GitHub account's.
+
+- The Agents account panel and the mobile account sheet: plan, usage and dashboard.
+- The workbench GitHub service: repository data comes from the linked account; a separate GitHub account is used only when there is no linked one.
+- Cloud sessions, the cloud repository picker, GitHub environments and their sharing, connectors and the customization marketplace's connector installs.
+- Cloud automations: as for that GitHub account signed in directly, so still unavailable for an enterprise-managed account.
+- The welcome name, and the request that signs a person up for Copilot Free.
+- The private marketplace: such a person is now also eligible when the linked account is enterprise-managed, as a GitHub enterprise-managed account is.
+
+Not changed: what the Agent Host is sent. It compares the default account's own provider, which stays Microsoft.
+
+## Limits
+
+- When the Agent Host fell back to Microsoft 365 Copilot though GitHub Copilot was picked (GitHub's side failing at a start while Microsoft 365 Copilot is offered), a member of an approved organization passes the approved-organizations check while conversations run on Microsoft 365 Copilot: the person is a member, that organization's settings apply in the window, and only the service that answers differs.
+- The approved-organizations check is not evaluated when the configured GitHub provider is switched: a member who was let through stays let through, on the data kept from the earlier provider, until the Microsoft account or its service changes or the window restarts.
+- The linked session has a new id after a restart. Code keyed on the session treats that as it treats a GitHub account signing in again.
+- The Agent Host's own GitHub requests are not changed: with a separate GitHub account signed in beside the linked one it may use either, as today.
+- Setup does not yet make the link for a Microsoft sign-in, and Sign Out does not yet remove it; those are a later change.
+- Not run against a GitHub Enterprise host.
+
+## How it was tested
+
+- Six test files (the accessor, the default account service, the policy service, the workbench GitHub service, the account title bar state, the chat entitlement service): 275 passing, 0 failing in Chromium and WebKit (271 before), 277 passing, 0 failing in Electron. `pnpm run typecheck-client` and `pnpm run valid-layers-check`: no error.
+- Tests first. With the production files unchanged, nine failed: the accessor's four cases; the approved-organizations check for a linked account in and outside an approved organization; a failed Microsoft lookup keeping the linked account over a separately signed-in GitHub account; the GitHub service using the linked session while another GitHub account is preferred; the Copilot Free sign-up getting no session when the linked one is gone while another GitHub account is signed in; and four existing expectations of a linked account, which now include the member.
+- Eleven changes were made to the production code one at a time to see a test fail; each did. Among them: the accessor answering nothing for a Microsoft account; the check comparing the account's own provider; a kept linked account going on to the GitHub path; the member not written, or written with the Microsoft session's id; repository data taking the separate account's session; the data kept for another Microsoft session or without linked data; the sign-up falling back for a linked account.
+- The approved-organizations check is held by tests only: no such policy was set on a machine.
+- Run once in the product on this pull request's head, on Windows, with one account that has both services and an existing link: after setup with the setting on and GitHub Copilot picked, both windows had the Microsoft account carrying its linked GitHub account; the Agents account panel showed the plan, the usage and the dashboard under the Microsoft account's name, with the GitHub mark and without the ""Signed in as … with Microsoft"" line, which stayed in the title bar; the welcome greeted by a first name; the cloud automations saw a GitHub account, enterprise-managed, for the Microsoft account, where they see none without this change; and a message with a named model was answered by GitHub Copilot. The same after a restart, with no dialog. After Sign Out both windows had no account and no policy data. Not seen in that run: the approved-organizations check (no policy was set on the machine), connectors (the build does not show them), repository data in a session, and a second GitHub account beside the linked one; tests hold those. The run reached setup by a route a person does not normally take (a link made with the setting off, then the setting on and the sign-in dialog opened by a bound key), and used a pre-production Microsoft 365 endpoint; the default endpoint was not checked.
+",2026-12-03T21:09:04+00:00,https://github.com/microsoft/vscode/pull/351644
+microsoft/vscode#351981,Keybinding fixes in release notes editor,Fixes #351746 Fixes #351749,2026-12-04T15:44:36+00:00,https://github.com/microsoft/vscode/pull/351981
+microsoft/vscode#351592,sessions: harden inline HTML response previews,"<!-- Thank you for submitting a Pull Request. Please:
+* Read our Pull Request guidelines:
+  https://github.com/microsoft/vscode/wiki/How-to-Contribute#pull-requests
+* Associate an issue with the Pull Request.
+* Ensure that the code is up-to-date with the `main` branch.
+* Include a description of the proposed changes and how to test them.
+-->
+
+Follow-up to #347388. The document in an `html-preview` block is written by the model, so it is untrusted. The webview contains it, and that containment (no scripts, no network) is unchanged. This PR closes four places where the workbench around the webview trusted the document.
+
+## Changes
+
+- **Rewriting CSS references could block the window.** The pattern that rewrites `url(#…)`, `[id=…]` and `[href=#…]` references in `chatHtmlPreviewDocument.ts` could backtrack for more than a minute on malformed CSS, on the main thread. Its tokens no longer overlap, and it uses CSS whitespace instead of `\s`. Output is unchanged: 400,000 generated inputs rewrite identically with the old and new pattern, and the worst shapes at the 64,000-character limit now take about a millisecond.
+- **Accessible View of the expanded preview.** Its text is the document's text, but it was shown like VS Code's own: text that reads as a link could be opened, and extension language features such as Markdown hovers applied to it. `IAccessibleViewOptions` gets an `untrustedContent` option. When it is set, link detection is off, Enter does not open a link, and the content lives in a text model of its own that is not synchronized to extensions. The preview sets it for its View, not for its Help. Markdown colouring and Go to Symbol keep working.
+- **A boundary the content cannot remove.** An inline preview blended into the response, so its content could pass for VS Code's own UI. The workbench now draws a thin frame with an ""HTML preview"" label around it, outside the webview. A mouse press on the frame, its label or the cut-off note does not move focus to the preview, because the chat list reveals the top of whatever takes focus and would scroll away from a tall preview's note.
+- **Height.** The document chose its own height. An inline preview now stops at 16,000 pixels, also when a stored height is restored, and shows a note that it is cut off and that **Open Preview** shows all of it. A document that keeps resizing itself is held at its tallest height after 120 changes. The hold ends when the chat's width or font changes, or when another document replaces this one in the block. The preview then follows its document again.
+
+## For reviewers
+
+- `untrustedContent` is a new option on the platform `IAccessibleViewOptions`. Other Accessible View providers do not set it and keep their model, URI and link behaviour. `AccessibleView._render` now also drops a render that was replaced before its model resolved; without that, the replaced render could write the newer content into its own model.
+- `IOutputPartState` gets `heightHold: { width, layoutHash }`, which is stored with the other output part state. That is what keeps a held height across a new webview, a recycled row and a window reload. `layoutHash` covers the document's text and the chat font, so a part that is built later for the same block drops a hold that was taken for another document or font. A live preview releases its hold when `context.currentWidth` changes, because chat content parts get no `layout(width)` call when the chat is resized, and when a chat font setting changes.
+- What counts as ""keeps resizing itself"": while the preview does not have focus, every height change counts. While it has focus, only changes less than half a second apart count, so that opening and closing a `<details>` keeps working.
+- While a height is held, the cut-off note appears once the document is taller than that height, and then stays until the hold ends.
+- The frame label is hidden from screen readers, because the preview group already has an accessible name. The cut-off note is plain text in that group, after the document.
+- `htmlPreview.scenarios.md` and the `html-preview` skill describe the frame, the height limit and the Accessible View behaviour.
+
+Known limits, not addressed here:
+
+- With focus inside the preview, a document that resizes itself less than twice a second is not held.
+- Hover effects that change the document's height count toward the 120 changes, because hovering does not give the preview focus. A preview with animated hover expansions can end up held at its tallest height until the chat is resized or its font changes.
+- A preview that is cut off can scroll inside its frame while the transcript scrolls too. Forcing `overflow-y: hidden` on the document was tried and dropped: authored CSS can override it, and it hides content in documents that size their root to the viewport.
+- After a resize releases a held height, the old height stays until the document reports a size again.
+- Returning from **Show Source** to the preview still gives the preview focus, so the transcript reveals the top of a preview that is taller than the viewport. That is unchanged by this PR.
+- The test for the CSS pattern is a plain synchronous test, so a regression would hang the run rather than fail an assertion.
+
+## How to test
+
+In the Agents window, ask for a reply that contains an `html-preview` block:
+
+1. The preview sits in a frame labelled ""HTML preview"". Show Source hides the frame and shows the source.
+2. A document taller than 16,000 pixels stops there and shows the cut-off note. Pressing the note, or opening the context menu there, leaves the transcript where it is.
+3. A document whose layout flips with its own height, for example through a `min-height` media query, stops resizing after a moment and keeps its tallest height. Resizing the chat or changing `chat.fontSize` lets it follow the document again.
+4. Open Preview from the context menu, focus the editor and open the Accessible View. Text that reads as a link, including a `command:` link, does not open with Enter or a click, and hovering it shows nothing. Go to Symbol still lists the headings.
+
+Automated, as run locally on `2e618e23b3c`. The head commit `223fc1c9611` changes comments only; the two test files for the preview part and its state pass on it (123 passing).
+
+| Command | Result |
+| --- | --- |
+| `./scripts/test.sh` with `--run` for the sixteen suites listed below | 1,635 passing, 2 pending, 1 failing |
+| `node test/unit/browser/index.js --browser chromium` with `--run` for the three changed test files | 133 passing |
+| `node test/unit/browser/index.js --browser webkit` with `--run` for the three changed test files | 133 passing |
+| `pnpm run typecheck-client` | passed |
+| `node --experimental-strip-types build/hygiene.ts <changed files>` | passed |
+| `pnpm run stylelint` | passed |
+| `pnpm run valid-layers-check` | passed |
+
+The one failure is `ChatListWidget › streaming into a long transcript › falls back to a full refresh when the request or the transcript changes`. It fails the same way locally on the base commit without this change.
+
+<details>
+<summary>The sixteen suites</summary>
+
+```sh
+./scripts/test.sh \
+  --run src/vs/workbench/contrib/chat/test/browser/widget/chatContentParts/chatMarkdownContentPart.test.ts \
+  --run src/vs/workbench/contrib/chat/test/browser/widget/chatContentParts/chatOutputPartStateCache.test.ts \
+  --run src/vs/workbench/contrib/accessibility/test/browser/accessibleView.test.ts \
+  --run src/vs/workbench/contrib/chat/test/browser/widget/chatListRenderer.test.ts \
+  --run src/vs/workbench/contrib/chat/test/browser/widget/chatListWidget.test.ts \
+  --run src/vs/workbench/contrib/chat/test/browser/accessibility/chatResponseAccessibleView.test.ts \
+  --run src/vs/workbench/contrib/chat/test/browser/accessibility/chatAccessibilityProvider.test.ts \
+  --run src/vs/workbench/contrib/chat/test/browser/accessibility/chatTerminalOutputAccessibleView.test.ts \
+  --run src/vs/workbench/contrib/chat/test/browser/accessibility/chatBackgroundShellOutputAccessibleView.test.ts \
+  --run src/vs/workbench/test/browser/notificationAccessibleView.test.ts \
+  --run src/vs/sessions/contrib/chat/test/browser/sessionsChatAccessibilityHelp.test.ts \
+  --run src/vs/workbench/contrib/chat/test/browser/widget/chatContentParts/chatTerminalToolProgressPart.test.ts \
+  --run src/vs/workbench/contrib/chat/test/browser/widget/chatContentParts/chatNativeComponentsRenderer.test.ts \
+  --run src/vs/workbench/contrib/chat/test/common/nativeComponents/nativeComponentsParser.test.ts \
+  --run src/vs/workbench/contrib/chat/test/common/widget/codeFence.test.ts \
+  --run src/vs/sessions/contrib/chat/test/browser/appearanceTools.test.ts
+```
+
+The first three are the changed test files. The last four cover the `vscode-ui` visuals, code fence detection, and the `vscode-ui` and `html-preview` skills.
+
+</details>
+
+## Recordings
+
+Recorded on `2e618e23b3c`, the last commit that changes code, in the Agents window of a development build, with the Copilot provider and Copilot Fusion in the model picker. Each prompt asks for a reply made of fixed code blocks. Each clip is driven by a script that asserts what the clip shows and fails otherwise.
+
+**`vscode-ui` visual next to a preview.** The block renders as a native visual with metrics, a bar chart, a table and a badge. Its disclosure expands. Show Source shows the source, and the same action returns to the visual with the disclosure still expanded.
+
+https://github.com/user-attachments/assets/dfa6d101-6954-46cb-b0fe-76f1ef89c0d6
+
+**Inline preview.** The labelled frame, a `<details>` that opens in the document while the preview grows with it (238 to 270 pixels), Show Source and back, and Open Preview.
+
+https://github.com/user-attachments/assets/707d89c5-a277-47ae-94d0-53d13038ecc8
+
+**Accessible View of the expanded preview.** The document contains text that reads as an image link and as a `command:` link. Hovering shows nothing. A click, Enter, Cmd+click and F12 open nothing, and the window makes no request to the URL. The underline on that text is Markdown token colouring, not a detected link.
+
+https://github.com/user-attachments/assets/be0f2bd1-5d32-4dcd-9543-918cf3d26072
+
+**Height.** A document of 20,000 pixels stops at 16,000 and shows the note. A document that animates its own height keeps animating inside a preview that is held at 226 pixels. Pressing the note and opening its context menu leave the transcript where it is. Open Preview narrows the chat, so the preview follows its document for 120 changes and holds again. The expanded preview shows the document to its end.
+
+https://github.com/user-attachments/assets/8381548e-df92-41ff-877a-78576e2198d5
+
+Notes on the recordings:
+
+- Mouse and keyboard input is real input through the DevTools protocol, with one exception: the scroll to the end of the expanded document in the last clip is scripted. Synthesized wheel and key input does not scroll a webview's document. A plain extension webview panel with the same kind of document behaves the same way.
+- The window ran in the background, covered by another window. Webview frames that are created in a covered window are not painted, so it was started with `--disable-backgrounding-occluded-windows` and `--disable-renderer-backgrounding`.
+
+Also checked live:
+
+- **Extension host**, on `4a82fcfc55e`; the commit after it does not touch this code. With the preview's Accessible View open, `vscode.workspace.textDocuments` in the extension host contains no `accessible-view:` document. As a control, with the chat's own Accessible View open it contains `accessible-view:accessible-view-panelChat`. The Markdown extension was active in both cases.
+- **Font change**, on `2e618e23b3c`. A preview held at 226 pixels changed its height 120 times after `chat.fontSize` went from 13 to 18 and then held at 243 pixels, its document's new tallest height. On the previous commit it kept its held height while the document outgrew it.
+- **Accessibility tree**, on `4a82fcfc55e`. The group ""HTML preview for code block N"" contains the label (hidden from assistive technology), the document, and the note as text after the document.
+
+## Review follow-up
+
+- A document that replaced another one in the same block inherited its hold. Fixed in `4b300d078cb`.
+- A change of the chat font kept the hold. Fixed in `2e618e23b3c`.
+- The comment on the limit of height changes still named the chat's width as the only thing that ends a hold. Corrected in `223fc1c9611`.
+- Pressing the frame scrolled the transcript to the top of a tall preview. Found while recording, fixed in `4a82fcfc55e`.
+- The untrusted Accessible View was validated against a live extension host, see above.
+
+Not run: the Firefox browser runner, which does not start on my machine, and a screen reader pass for the Accessible View and the cut-off note. The frame press was checked live with custom menus (`window.menuStyle: custom`), not with native menus.
+",2026-12-04T06:37:46+00:00,https://github.com/microsoft/vscode/pull/351592
+microsoft/vscode#352018,customEditors: discard cancelled backups that finish late,"<!-- Thank you for submitting a Pull Request. Please:
+* Read our Pull Request guidelines:
+  https://github.com/microsoft/vscode/wiki/How-to-Contribute#pull-requests
+* Associate an issue with the Pull Request.
+* Ensure that the code is up-to-date with the `main` branch.
+* Include a description of the proposed changes and how to test them.
+-->
+
+Fixes #347121
+
+A custom editor provider can finish a backup after VS Code cancelled it, which the `backupCustomDocument` API allows. By then a newer backup may already be the current one. The extension host installed the late result anyway, and installing it deleted the newer backup that the stored recovery metadata points to.
+
+**Changes**
+
+- `$backup` deletes the result of a cancelled backup and throws a cancellation error instead of installing it. The main thread already ignores cancelled results.
+- Each backup destination is a fresh UUID instead of a per-host counter. A cancelled backup's late deletion can therefore never hit another backup, including one that a reopened document or a restored session still uses.
+
+Thanks to @sameerihs for the report and the analysis in #347122. This is a smaller version of that fix, with a focused extension-host test.
+
+**How to test**
+
+- `./scripts/test.sh --run src/vs/workbench/api/test/common/extHostCustomEditors.test.ts --run src/vs/workbench/api/test/browser/mainThreadCustomEditors.test.ts`: 25 passing. Both new tests fail without the production change.
+- `pnpm run typecheck-client`: passes.
+
+",2026-12-04T18:47:26+00:00,https://github.com/microsoft/vscode/pull/352018
+microsoft/vscode#351891,Add debug session context to agent host chats,"<!-- Thank you for submitting a Pull Request. Please:
+* Read our Pull Request guidelines:
+  https://github.com/microsoft/vscode/wiki/How-to-Contribute#pull-requests
+* Associate an issue with the Pull Request.
+* Ensure that the code is up-to-date with the `main` branch.
+* Include a description of the proposed changes and how to test them.
+-->
+
+Fixes #351888
+
+## Summary
+
+- Add debug sessions and paused-frame data to the chat context picker and debugger context menus.
+- Send bounded snapshots of session state, stack, breakpoints, watches, variables, and console output to agent-host sessions, preserving them across synchronized drafts.
+- Show debug attachments in chat and cover serialization, URI mapping, and draft restoration with tests.
+
+## Validation
+
+- Passed: `pnpm run build-fast --client-only`
+- Passed: `pnpm run typecheck-client`
+- Passed (32 tests): `.\scripts\test.bat --run src\vs\workbench\contrib\debug\test\browser\debugChatIntegration.test.ts --run src\vs\workbench\contrib\chat\test\browser\agentSessions\agentHostChatContribution.test.ts --run src\vs\workbench\contrib\chat\test\browser\agentSessions\stateToProgressAdapter.test.ts --run src\vs\platform\agentHost\test\common\agentMetaReaders.test.ts --grep ""[dD]ebug""`
+- Passed: `pnpm run oxlint src\vs\workbench\contrib\chat\browser\agentSessions\agentHost\agentHostSessionHandler.ts src\vs\workbench\contrib\chat\browser\attachments\chatAttachmentWidgets.ts src\vs\workbench\contrib\chat\test\browser\agentSessions\agentHostChatContribution.test.ts`
+- Passed: `git --no-pager diff --check upstream/main...HEAD`
+
+## Manual testing (not run)
+
+1. Start a debug session that produces console output and pause at a breakpoint with local variables and a watch expression.
+2. In an agent-host chat, choose **Add Context > Debug Session...** and select the session; also try **Add to Chat** from the Call Stack and Variables views.
+3. Leave the session attachment in a draft, switch away and return, then send a prompt asking the agent to explain the paused state and console output.",2026-12-04T21:18:07+00:00,https://github.com/microsoft/vscode/pull/351891
+microsoft/vscode#350477,sessions: manage Automations as a phone-first page,"<!-- Thank you for submitting a Pull Request. Please:
+* Read our Pull Request guidelines:
+  https://github.com/microsoft/vscode/wiki/How-to-Contribute#pull-requests
+* Associate an issue with the Pull Request.
+* Ensure that the code is up-to-date with the `main` branch.
+* Include a description of the proposed changes and how to test them.
+-->
+
+## What changed
+
+On phones, Automations is now a dedicated page in the mobile entry instead of the desktop catalogue squeezed into the drawer.
+
+- **Automations page:** Lists schedules and recent runs. Tapping a schedule opens an action sheet to run, edit, pause or resume, or delete it. Tapping a recent run opens its conversation.
+- **Create and edit:** A full-page form with native pickers and Cancel and Save in the header, selected by the mobile entry. It is its own page element, not the desktop dialog restyled with CSS. The browser Back gesture closes the form without saving, but is held while a save is in progress so it can't interrupt it. Desktop keeps the existing dialog.
+- **Native pickers:** `SelectBoxNative` has a new `nativeActivation` option. When enabled, it ignores the workbench Gesture, so iOS opens its native picker on tap. The option defaults to off, so desktop behavior is unchanged.
+- **One presentation per entry:** This follows the same pattern as `ChatViewFactory`. Shared code exposes hooks and registers nothing; each entry registers its own presentation.
+  - `AutomationDialogService` is now an abstract base that owns validation and saving and never builds a `Dialog`. Each presentation supplies the surface that hosts the form, the chrome, the focus order and the form presentation:
+    - `DefaultAutomationDialogService` creates the centered `Dialog` with a button bar, and an info dialog for read-only one-time automations. Its chrome CSS moved to `defaultAutomationDialog.css`, so the shared `automationDialog.css` only styles the form.
+    - `MobileAutomationDialogService` creates a full-screen page with Cancel and Save in the header, and shows read-only one-time automations in a content sheet.
+  - The form takes an `IAutomationFormPresentation` hook (prompt label, schedule select factory) instead of a phone flag.
+  - New `automations.desktop.contribution.ts` registers the desktop dialog, the cards view, the catalogue editor, their accessible views and **Manage Automations**. `sessions.common.main.ts` imports it. `mobile.contribution.ts` registers the mobile dialog, view and accessible views.
+  - Accessibility is split into a desktop cards version, a mobile version, and shared helpers in `automationAccessibleContent.ts`.
+  - A new isolation test in `sessionsPresentationDependencies.test.ts` fails if either entry pulls in the other's Automations view, dialog, catalogue editor or accessible view, or registers the dialog service more than once.
+  - `build/next/mobilePolicy.json` now forbids the desktop-only Automations modules (desktop contribution, dialog service and CSS, catalogue editor, modal widget, cards view and its accessible view) from the phone entry.
+- **Polish:** Phone notification rows are 56px tall, schedule chevrons use the codicon size token, and the drawer's collapsible-section chevrons are right-aligned. They inherited a desktop `margin-right` and `letter-spacing` before.
+- **Shared state:** the show-disabled storage key is private to `automationViewState.ts`; the desktop and phone views use its `getShowDisabledAutomations` / `setShowDisabledAutomations` helpers.
+- **Command ownership:** `sessions.automations.markAllRead` is registered in `automationRunHistory.ts` with the run-history logic it calls.
+
+## Why
+
+The phone drawer showed the desktop Automations catalogue: dense rows, hover-only actions, and a modal dialog with custom dropdowns that didn't open on iOS. This follows the mobile direction of a small native-feeling feature set instead of reusing desktop parts.
+
+## Reviewer notes
+
+- `src/vs/base` changes are limited to the opt-in `nativeActivation` flag.
+- Like the desktop dialog, the phone page blocks workbench keybindings behind it and closes on Escape. An open picker sheet takes the first Escape. It doesn't copy the dialog's left/right arrow focus cycling or its focus-out trap.
+- The shared form still imports the phone picker sheets and chooses them by viewport width. That is the existing pattern for these pickers, so it is unchanged here.
+- Known separate issue, not addressed here: after opening a run and going back, the mobile title bar can still show the chat title (`mobileTitlebarPart.ts`).
+- Known existing desktop issue, not addressed here: when no agent host is connected, the dialog prompt box is narrow and the dialog box has 4px of padding, because later-loading `chat.css` and `notificationsDialogs.css` rules win over the dialog's equally specific ones.
+- This change doesn't overlap with #349979 (Customizations inspector) or #348986 (Automations behind the drawer).
+
+## Testing
+
+- `npm run transpile-client`: passed
+- `cd build && node --test lib/test/sessionsPresentationDependencies.test.ts`: **41 passing, 0 failing**
+- `node test/unit/browser/index.js --runGlob 'vs/sessions/**/*.test.js' --browser chromium`: **8979 passing, 18 pending**
+- `node test/unit/browser/index.js --run src/vs/sessions/contrib/automations/test/browser/automationDialog.test.ts --run src/vs/sessions/contrib/sessions/test/browser/automationsView.test.ts --run src/vs/sessions/contrib/automations/test/browser/automationsTable.test.ts --run src/vs/sessions/contrib/modernUI/test/browser/frostedGlass.test.ts --browser webkit`: **539 passing**
+- After the final lint fix, `automationDialog.test.ts` and `frostedGlass.test.ts` again: **226 passing** in Chromium; **224 passing, 2 pending** in WebKit
+- `npm run typecheck-client`: no errors in changed files. The only errors are in `src/vs/platform/agentHost/**` because my local `node_modules` has an older `@microsoft/copilot-sdk` than required.
+- `npm run valid-layers-check`: the layer import checker passed. The type-check step fails only on the same local SDK mismatch.
+- `npm run check-mobile-boundary`: passed (120 reviewed contributions)
+- `npm run stylelint`: passed
+- Pre-commit hooks (hygiene, oxlint, formatting) passed.
+- Manual check:
+  - Mobile (iPhone 17 Simulator, iOS 26.4, and Playwright WebKit): open the drawer, then Automations. Tap a schedule, then Edit. The full-page form shows Cancel and Save in the header and native selects; Cancel closes it. Change a schedule to Weekly on Wednesday and Save; open a recent run; the drawer chevrons line up.
+  - Mobile form surface (Playwright WebKit, iPhone 15 viewport): the form fills the viewport and the page has no desktop dialog element. Its body scrolls under a pinned header. The workspace picker sheet opens above the form; the first Escape closes only the sheet and the second closes the form. Cancel and browser Back both close it. A one-time automation opens in a content sheet that closes with Done.
+  - Desktop web (`/agents` without `mobile=1`, Chromium): Automations opens the cards view; choosing a template opens the centered dialog with its title bar, close button, and Cancel and Create in its footer. Escape closes it. No registration errors.
+  - Loaded modules on `/agents`: desktop requests `automationsEditor.js`, `automationsModalWidget.js` and `automationsModal.css`; the phone entry requests none of them. Neither route reports page errors.
+
+Not tested: persistence for signed-in cloud users and actual scheduled runs.
+
+",2026-12-04T23:43:47+00:00,https://github.com/microsoft/vscode/pull/350477
+microsoft/vscode#350459,sessions: add opt-in core history for Cloud automation runs,"<!-- Thank you for submitting a Pull Request. Please:
+* Read our Pull Request guidelines:
+  https://github.com/microsoft/vscode/wiki/How-to-Contribute#pull-requests
+* Associate an issue with the Pull Request.
+* Ensure that the code is up-to-date with the `main` branch.
+* Include a description of the proposed changes and how to test them.
+-->
+
+This extends the automation-run fallback from #349488 and matches the opening-turn behavior in #350267. The opening comes from the recorded session, not a text match against the first user message. A follow-up with the same text keeps its own reply; missing opening text hides only its request row.
+
+In Insiders, `chat.automations.cloud.useCoreHistory` (default `false`) lets a confirmed run opened from Automations History use a separate core conversation for that same GitHub task. The extension keeps its existing Cloud session type, ordinary chats, and already-open extension conversations. The Cloud-agent opt-out still applies. Opening reads history; replying sends one `/steer`. Neither operation reruns the automation or provisions a sandbox.
+
+Core and the extension report bounded task origin, entry point, handler, operation and outcome for history loads and replies. The extension also reports `taskOrigin` on its existing invoke event. Missing evidence is reported as unknown rather than regular. The new operation event contains no task IDs, repository names, prompts or raw errors.
+
+**How to try it:** In an Insiders build containing this change, leave Copilot Chat enabled, set `chat.automations.cloud.useCoreHistory` to `true`, and open an existing run from Automations History that isn't already open. A text reply should reach the original task. Open an ordinary Cloud chat separately; it should still use the extension.
+
+**Local validation:** Client build and type check passed. The core conversation and Cloud provider suites passed (281 tests); the History, session management and session-list suites passed (814 tests, 2 pending). The extension provider suite passed (136 tests), as did its type check and targeted lint. Not exercised against a live GitHub automation run.
+",2026-12-04T05:26:09+00:00,https://github.com/microsoft/vscode/pull/350459
+microsoft/vscode#351599,chat-lib: invoke the TypeScript compiler directly during extraction,"<!-- Thank you for submitting a Pull Request. Please:
+* Read our Pull Request guidelines:
+  https://github.com/microsoft/vscode/wiki/How-to-Contribute#pull-requests
+* Associate an issue with the Pull Request.
+* Ensure that the code is up-to-date with the `main` branch.
+* Include a description of the proposed changes and how to test them.
+-->
+
+The Windows APIScan job fails before scanning: `npx tsc6 --noEmit` launches Node with a path to `tsc6` outside `node_modules`. This started after the job picked up Node 24.23.0, whose bundled npm changes how it recognizes Git Bash on Windows ([npm/cli#10246](https://github.com/npm/cli/pull/10246)).
+
+Resolve chat-lib's installed TypeScript compiler and invoke it with the current Node executable. This keeps the same working directory and `--noEmit` check without relying on `npx` or a shell shim.
+
+### Validation
+
+- `pnpm -C extensions/copilot run extract-chat-lib` — passed on macOS, including TypeScript validation.
+- `pnpm -C extensions/copilot/chat-lib run build` — passed on macOS.
+- `git diff --check` — passed.
+- Windows APIScan was not run locally; rerun the chat-lib pipeline to verify the affected job.
+",2026-12-03T17:20:26+00:00,https://github.com/microsoft/vscode/pull/351599
+microsoft/vscode#351762,sessions: hand over all folders of a multi-root window when workspaces are disabled,"<!-- Thank you for submitting a Pull Request. Please:
+* Read our Pull Request guidelines:
+  https://github.com/microsoft/vscode/wiki/How-to-Contribute#pull-requests
+* Associate an issue with the Pull Request.
+* Ensure that the code is up-to-date with the `main` branch.
+* Include a description of the proposed changes and how to test them.
+-->
+
+Part of #346840 (the client part).
+
+## Why
+
+With `sessions.workspaces.enabled` off (the Stable default), opening the Agents window from a multi-root editor window started the new session in the first folder only. When workspaces were disabled, the handoff resolved nothing for the editor window's workspace and fell back to its first folder. This happened for saved and untitled multi-root workspaces alike.
+
+Sessions with several folders don't depend on workspaces. Only the workspace UI is gated.
+
+## What changed
+
+- `AgentsWindowWorkspaceHandoff._resolveWorkspaceSelection` hands over the editor window's folders whether or not workspaces are enabled. Only selecting the workspace of a `.code-workspace` file still needs workspaces, because it adds the file to the known workspaces.
+- The workspace picker and the composer already apply handed-over folders and show their pills without checking workspaces, so they are unchanged.
+- Drafts, remote windows, and focusing an Agents window that is already open are unchanged.
+- `SESSIONS.md` describes the new contract.
+
+The trust check added in #351620 reads the same selection, so with workspaces disabled it now covers every handed-over folder, not just the first.
+
+## How to test
+
+1. Set `""sessions.workspaces.enabled"": false`.
+2. Open an editor window on a multi-root workspace of two folders, either a saved `.code-workspace` or an untitled workspace.
+3. With no Agents window open, run **Chat: Open in Agents**.
+4. The New Session composer selects the first folder and shows a pill for the second. Before this change it selected the first folder alone.
+
+## Verification
+
+- `./scripts/test.sh --run src/vs/sessions/contrib/chat/test/browser/agentsWindowWorkspaceHandoff.test.ts --run src/vs/sessions/contrib/chat/test/electron-browser/agentsWindowWorkspaceHandoff.test.ts`: 79 passing. The first commit adds the test cases, which fail without the second commit.
+- `pnpm run typecheck-client`: passed.
+- `pnpm run oxlint` on the changed TypeScript files: passed.
+- A UI scenario drove a dev build through the steps above, on a saved and on an untitled workspace. Without the fix, the composer had `alpha` and no folder pill. With the fix, it had `alpha` and a `beta` folder pill.
+",2026-12-03T13:25:35+00:00,https://github.com/microsoft/vscode/pull/351762
+microsoft/vscode#351768,Implement PR autopilot merge queue logic for blocked PRs,"This pull request enhances the PR autopilot functionality to correctly add pull requests to the merge queue when the ""Merge Automatically When Ready"" option is enabled, even if the PR is in a `BLOCKED` state due to merge queue requirements.
+
+### Changes Made:
+- Updated the logic in `githubPullRequestArtifact.ts` to treat `BLOCKED` as ready under specific conditions:
+  - The base branch requires a merge queue.
+  - No review is still required.
+  - All required checks for the current commit have passed, and the base branch's required checks could be read, so a required check that never reported is not missed.
+  - Every review conversation is resolved, whoever started it. The branch may require conversation resolution (microsoft/vscode `main` does), and the host can't read that requirement for classic branch protection.
+- Ensured that `BLOCKED` for any other reason is still rejected, maintaining existing conditions for merging.
+  
+### Tests:
+- Added a new unit test to cover various states including ready, review-required, and blocked scenarios, unknown required checks, and an unresolved contributor-only conversation.
+- Modified existing automation tests to utilize the actual `BLOCKED` state reported by GitHub.
+- Verified that all targeted tests pass with the new logic in place.
+
+### Code OSS Testing:
+- Conducted tests using a fake GitHub server to simulate PR behavior, confirming that the autopilot correctly enqueues PRs that are `BLOCKED` but meet the new criteria.
+- Screenshots and logs from the testing process are available for review.
+
+This update addresses a critical gap in the autopilot's handling of merge queues, ensuring a smoother workflow for PRs that require queue management.
+",2026-12-03T14:56:51+00:00,https://github.com/microsoft/vscode/pull/351768
+microsoft/vscode#351965,"docs: refine UX layout, theming, and validation guidance","<!-- Thank you for submitting a Pull Request. Please:
+* Read our Pull Request guidelines:
+  https://github.com/microsoft/vscode/wiki/How-to-Contribute#pull-requests
+* Associate an issue with the Pull Request.
+* Ensure that the code is up-to-date with the `main` branch.
+* Include a description of the proposed changes and how to test them.
+-->
+
+## Summary
+
+- Refine five existing UX skills with reusable lessons from recent PR reviews: focus restoration, keyboard-accessible scrolling, shared DOM consumers, theme compositing, and reproducible validation.
+- Match each skill's existing structure and preserve the more complete guidance already on `main`. No product behavior, personal skills, or generated artifacts change.
+
+No tracking issue: this is a requested documentation follow-up to a retrospective of recent UX work.
+
+## Issues addressed
+
+| Severity | Issue | Resolution |
+|---|---|---|
+| Low | The stale branch overlapped newer clipping, token, and focus guidance. | Rebased onto current `main`, kept upstream content, and retained only missing guidance without restoring removed token tables. |
+| Low | Fixture guidance allowed skipping a focus-dependent assertion, contradicting the current rendered-state guidance. | Require execution in a focus-capable browser; do not skip failed assertions or weaken expected styles. |
+
+## Validation
+
+| Command | Result |
+|---|---|
+| `git diff --check origin/main...HEAD` | Passed |
+| `gh pr checks 351965 --repo microsoft/vscode --watch --interval 20` | Passed: 12 checks passed, 41 skipped; none pending or failing |
+| Inline Node.js documentation check below | Passed: five skill names, balanced code fences, no conflict markers, and 25 local links/anchors |
+| `fnm exec --using 24.22.3 node --experimental-strip-types build/hygiene.ts .github/skills/accessibility/SKILL.md .github/skills/component-fixtures/SKILL.md .github/skills/ux-css-layout/SKILL.md .github/skills/ux-theming/SKILL.md .github/skills/validate-ui-scenario/SKILL.md` | Completed: Markdown skill files are excluded; zero hygiene-eligible files. This is not documentation lint coverage. |
+
+Product tests, type checking, and builds were not run because only agent-guidance Markdown changed. Dependencies were restored after missing-package failures; the documented feed-authentication recovery resolved the dependency refresh's 404.
+
+<details>
+<summary>Exact documentation validation command</summary>
+
+```sh
+fnm exec --using 24.22.3 node --input-type=module <<'NODE'
+import fs from 'node:fs';
+import path from 'node:path';
+import { execFileSync } from 'node:child_process';
+const files = execFileSync('git', ['diff', '--name-only', 'origin/main...HEAD'], { encoding: 'utf8' }).trim().split('\n');
+const errors = [];
+let localLinks = 0;
+const slug = heading => heading.toLowerCase().replace(/<[^>]*>/g, '').replace(/[^\p{L}\p{N}\s_-]/gu, '').replace(/\s/g, '-');
+for (const file of files) {
+ if (!/^\.github\/skills\/[^/]+\/SKILL\.md$/.test(file)) { errors.push(`Unexpected file: ${file}`); continue; }
+ const text = fs.readFileSync(file, 'utf8');
+ if (!text.startsWith(`---\nname: ${path.basename(path.dirname(file))}\n`)) { errors.push(`${file}: invalid skill name`); }
+ if ((text.match(/^```/gm) || []).length % 2) { errors.push(`${file}: unbalanced fences`); }
+ if (/^(<<<<<<<|=======|>>>>>>>)( |$)/m.test(text)) { errors.push(`${file}: conflict marker`); }
+ for (const match of text.matchAll(/\[[^\]\n]+\]\(([^\s)]+)\)/g)) {
+  const target = match[1];
+  if (/^(https?:|mailto:)/.test(target)) { continue; }
+  const [relative, fragment] = target.split('#');
+  const destination = relative ? path.resolve(path.dirname(file), decodeURIComponent(relative)) : path.resolve(file);
+  if (!fs.existsSync(destination)) { errors.push(`${file}: missing ${target}`); continue; }
+  if (fragment) {
+   const content = fs.readFileSync(destination, 'utf8');
+   const anchors = [...content.matchAll(/^#{1,6}\s+(.+)$/gm)].map(item => slug(item[1]));
+   anchors.push(...[...content.matchAll(/\bid=[""']([^""']+)[""']/g)].map(item => item[1]));
+   if (!anchors.includes(fragment)) { errors.push(`${file}: missing anchor ${target}`); }
+  }
+  localLinks++;
+ }
+}
+console.log(JSON.stringify({ skills: files.length, localLinks, errors }, null, 2));
+if (errors.length) { process.exitCode = 1; }
+NODE
+```
+
+</details>
+
+## Visual evidence
+
+Not applicable: agent-guidance Markdown only; no application UI, rendered output, or user interaction changes.
+
+## Review status
+
+- Unresolved actionable findings: None after local review.
+- Copilot Code Review: approval recommended, no active review issues. Maintainer approval is still required.
+- Residual risks: Guidance changes have not been evaluated through a new agent experiment.
+
+",2026-12-04T11:41:02+00:00,https://github.com/microsoft/vscode/pull/351965
+microsoft/vscode#352025,git: don't warn about too many changes while a worktree is being checked out,"**Before:** When a new worktree appeared in a folder that VS Code has open, for example when an agent session creates or restores its worktree, the Git extension opened it while Git was still checking out its files. At that moment Git reports every file as changed, so VS Code warned ""The git repository at … has too many active changes, only a subset of Git features will be enabled."" for a worktree that ends up with no changes. Source Control then stayed stuck at 10,000 staged deletions after the checkout had finished.
+
+**After:** There is no warning while a worktree is being checked out, and Source Control refreshes to the real state once the checkout finishes. Repositories that really have too many changes still get the warning.
+
+https://github.com/user-attachments/assets/f4bdba60-f12e-4498-911f-de4f16f0c302
+
+<details>
+<summary>Details</summary>
+
+- **Root cause:** `git worktree add` writes the new worktree's `.git` file first, then checks out the files with an internal `reset --hard` that holds `<gitdir>/index.lock` and writes the index only at the end. The Git extension's workspace watcher opens the repository as soon as `.git` appears, so its first `git status` can run mid-checkout. With no index yet, every tracked file is a staged deletion and every file written so far is untracked: 25,000 to 50,000 entries for a test repository with 25,000 files. `Repository.getStatus` then showed the warning and set `isRepositoryHuge`. A huge repository ignores file changes except to its root or git folder (#349438), so the index write at the end of the checkout never triggered another status.
+- **Fix:** `Repository.getStatus` checks for `<dotGit.path>/index.lock` before running `git status` and, when the limit is hit, again afterwards. If another git operation held the lock at either point, the result is transient: no warning, `isRepositoryHuge` stays false so that the index write refreshes the repository, and an info line is logged. The `statusLimit` telemetry is unchanged.
+- **Edge cases:** A stale `index.lock` left behind by a crashed git process suppresses the warning for a really large repository until the lock is removed; git commands that write the index fail in that state anyway. While a checkout runs, Source Control can still briefly list the changes git reports at that moment, as before; it now refreshes when the checkout ends.
+
+**Validation**
+
+- `./scripts/test-integration.sh --suite git --grep 'Repository -'`: 2 passing. The new test fails without the fix.
+- `node_modules/.bin/tsc -p extensions/git/tsconfig.json --noEmit` and `pnpm run oxlint` on the changed files: passed.
+- Code OSS editor window with a generated test repository of 80,000 files: created a worktree inside the open folder with `git worktree add`, with dbgjs logpoints in `Repository.getStatus`. Before: both statuses during the checkout hit the limit while `index.lock` was held, the warning showed, and Source Control stayed at 10K changes. After: the same statuses were treated as transient, no warning showed, and the next status after the checkout reported 0 changes. A repository with 12,000 untracked files and no git operation running still showed the warning.
+- The recordings come from a background window with focus emulated through CDP, because Git defers file-change refreshes until the window is focused.
+
+</details>
+",2026-12-04T17:20:04+00:00,https://github.com/microsoft/vscode/pull/352025
+microsoft/vscode#352079,Keep an agent host chat on its model while its input shows a stand-in,"<!-- Thank you for submitting a Pull Request. Please:
+* Read our Pull Request guidelines:
+  https://github.com/microsoft/vscode/wiki/How-to-Contribute#pull-requests
+* Associate an issue with the Pull Request.
+* Ensure that the code is up-to-date with the `main` branch.
+* Include a description of the proposed changes and how to test them.
+-->
+
+Part of #349955. Follow-up to #352050.
+
+### Problem
+
+When the model an agent host chat runs on is not offered for a while, the chat input shows another model in its place. That happens to a model router after a long reconnect, until the window registers it again, and for as long as the host does not get the router back.
+
+The chat is still meant to run on its own model: a turn sent meanwhile names it (#352050), and a turn fails clearly when the model is gone. But two steps let the stand-in become the chat's model without the user choosing it:
+
+1. The draft sync wrote the stand-in to the chat's draft on the host. The existing guard keeps the channel's model only when a chosen model was seen on the channel, which is not the case after a session is restored.
+2. On the next reconnect the host's draft is applied to the input as a remote edit. A remote edit answers for the conversation, so the input took the stand-in as the chat's model. This also happened when the draft named a model that is not offered: the input state then kept the stand-in, marked as remote.
+
+From then on turns ran on the stand-in. Seen live: a chat on a router, the router gone from the host, a draft typed while disconnected, and the next turn ran on the default model.
+
+### Change
+
+All in `AgentHostSessionHandler`:
+
+- A draft whose model was not chosen keeps the model a chat with history is meant to run on, while the input shows another in its place. A chat with no turn yet still publishes what its input shows, since that is what its first turn runs on.
+- When the host's draft names a model that is not offered, it is the model the chat is meant to run on, and the input shows another in its place, the input state is given that model: with the draft's settings when it has some, the chat's remembered ones otherwise, and whether those are the chat's alone. When such a draft is applied, the picker shows the chat's model again, although it is not offered for now. An input that still holds the chat's model is left as it is.
+- A chat backed by another agent than its session's names its models with that agent's vendor, which was stripped only while the model was offered. The vendor of any agent the host advertises is now stripped where raw model IDs are made, so a turn or a draft of such a chat names an unoffered model as the host does.
+
+The model selection controller is not changed. Its rule that a remote edit naming the stand-in is a real statement stays as it is; the handler no longer makes that statement by accident.
+
+### How to test
+
+1. Turn on `chat.copilot.modelRouter.enabled`, with a router in `~/.agents/model-routers/`. In the Agents window, start a chat on a remote agent host with that router and send a turn.
+2. Make the router unavailable on the host, for example break the connection for more than 30 seconds and keep the router from being registered again. The picker shows another model.
+3. Break the connection again, type a message while disconnected, restore the connection, and send.
+4. The turn names the router and fails with ""This chat's model router is no longer available on this agent host."" Before this change it ran on the model the picker showed.
+5. Once the router is registered again, the next turn is routed.
+
+### Validation
+
+- `./scripts/test.sh --reporter dot --runGlob ""vs/workbench/contrib/chat/test/browser/agentSessions/*.test.js""`: 3873 passing, 2 pending. The new test runs for a chat of its session's agent and for one backed by another agent, and fails without each part of the change.
+- `pnpm run typecheck-client`: passed.
+- `pnpm run oxlint` on the changed files: passed.
+- Live, in an Agents window against a second agent host on the same machine over WebSocket, through a proxy that drops the connection and withholds the router registration: before, the steps above ended in a turn on the default model. After, the draft and the turn name the router, the turn fails with the message above, and once the router is registered again the next turn is routed.
+
+### Not covered
+
+- A new chat started while a stand-in shows. It has no model of its own yet and runs on the model its input shows.
+",2026-12-04T23:01:25+00:00,https://github.com/microsoft/vscode/pull/352079
+microsoft/vscode#351991,sessions: offer Sign In when Create PR needs repository access,"Fixes #351767
+
+**Before:** In the Agents window, Create PR failed with ""Could not load pull request details: Sign in to GitHub with repository access to create a pull request."" when the GitHub sign-in VS Code uses did not include repository access, even though the account had access through another sign-in. Nothing offered a way to grant that access, so Retry failed with the same error every time.
+
+https://github.com/user-attachments/assets/6c4774d5-c6ff-43dd-b4b8-22a67e28ce6d
+
+**After:** The Create PR form shows the message with a **Sign In** button. It opens the usual GitHub sign-in to grant repository access, and the form then loads the pull request details. If signing in for the first time in a window briefly closes the form, it opens again by itself and keeps what you typed.
+
+https://github.com/user-attachments/assets/08a5905e-0a19-4ddd-a62b-336f1bf6e94e
+
+<details>
+<summary>Details</summary>
+
+**Root cause**
+
+- Create PR needs a `repo`-scoped token for the agent host's GitHub repository resource (`https://api.github.com/repos`). That resource is optional (`required: false`), so the window only forwards it when the default account's own session already grants `repo` (`isGrantedByDefaultSignIn`). That is deliberate and unchanged.
+- The default account is the first GitHub session that matches any of the product's scope sets, so it can be a narrow session (for example `user:email`) even when another session of the same account has `repo`.
+- Host challenges for optional resources never prompt (""signed in to where it is used""), and Create PR had no sign-in of its own, so nothing ever asked for `repo`.
+
+**Changes**
+
+- `AgentHostPullRequestOperationHandler`: the `AuthRequired` error now carries `{ resources: [repoResource] }` as `AuthRequiredErrorData` defines (it was a bare array).
+- `AgentHostPullRequestCreation` turns an `AuthRequired` error from prepare or create into a `SessionPullRequestSignInRequiredError` with a sign-in callback for the resources it names. It also accepts the bare array older hosts send, and validates each resource.
+- The agent host sessions provider supplies that callback through a new `AgentHostOperationSignIn`, which uses the same `AgentHostInteractiveAuthentication` + `authenticateWithConnectionCustomization` path as the pull request artifact's Sign In.
+- `CreatePullRequestWidget` shows the host's message with **Sign In** instead of **Retry**, signs in, then prepares again. A sign-in dialog the form opened does not dismiss the form.
+- A creation that needs a sign-in after the form closed offers **Sign In** from its error notification.
+- The first sign-in in a window runs chat setup, which registers configuration. The title bar session menu then rebuilds its items, which disposes the button that owns the form. `CreatePullRequestFormOpeners`, owned by the title bar contribution, lets the form open again from the button that now shows the same operation, with its content, once the sign-in succeeds. A form the user closes stays closed.
+
+**Known limitation**
+
+Other title bar rebuilds, such as changing `sessions.showSessionActivityBar` while the form is open, still close the form and lose what was typed. That predates this change and will be tracked separately.
+
+**Testing**
+
+- Reproduced the issue and verified the fix end to end in a Code OSS Agents window, using a fake GitHub authentication provider (a narrow default session plus a separate `repo` session) and the repository's mock Copilot server for entitlement and model endpoints.
+- `./scripts/test.sh --run src/vs/workbench/contrib/sessionChanges/test/browser/createPullRequestWidget.test.ts --run src/vs/sessions/contrib/changes/test/browser/changesActionsBar.test.ts --run src/vs/sessions/contrib/changes/test/browser/changesViewActions.test.ts --run src/vs/workbench/contrib/sessions/providers/agentHost/test/browser/agentHostPullRequestCreation.test.ts --run src/vs/platform/agentHost/test/node/agentHostPullRequestOperationHandler.test.ts`: 301 passing
+- `pnpm run typecheck-client`: passed
+- `pnpm run oxlint <changed files>`: passed
+
+</details>
+",2026-12-04T14:57:18+00:00,https://github.com/microsoft/vscode/pull/351991
+microsoft/vscode#351755,Update distro,"Updates `distro` in `package.json` to `0b2ad4d752c30e0c66fb7e652020d4abec8bbc75` so VS Code builds pick up the latest `microsoft/vscode-distro` changes, including enabling the `devDeviceId` proposed API for `TypeScriptTeam.jsts-chat-features`.
+
+<details>
+<summary>Details</summary>
+
+- Updates `distro` from `52c27c4af51e081d72945115482acfd7a60a88bc` to https://github.com/microsoft/vscode-distro/commit/0b2ad4d752c30e0c66fb7e652020d4abec8bbc75.
+- Included `microsoft/vscode-distro` PRs since the previous pin:
+  - [microsoft/vscode-distro#1502](https://github.com/microsoft/vscode-distro/pull/1502) — Finalize `isAgentManaged`
+  - [microsoft/vscode-distro#1503](https://github.com/microsoft/vscode-distro/pull/1503) — Add extensions to be enabled in agents window
+  - [microsoft/vscode-distro#1504](https://github.com/microsoft/vscode-distro/pull/1504) — Allow TypeScript 7 extensions in `sessionsWindowAllowedExtensions`
+  - [microsoft/vscode-distro#1505](https://github.com/microsoft/vscode-distro/pull/1505) — Enable `devDeviceId` proposed API for `TypeScriptTeam.jsts-chat-features` (superseding [#351692](https://github.com/microsoft/vscode/pull/351692))
+
+</details>",2026-12-03T11:00:23+00:00,https://github.com/microsoft/vscode/pull/351755
+microsoft/vscode#352059,Say in the model router setting that GitHub Environments machines use their own routers,"<!-- Thank you for submitting a Pull Request. Please:
+* Read our Pull Request guidelines:
+  https://github.com/microsoft/vscode/wiki/How-to-Contribute#pull-requests
+* Associate an issue with the Pull Request.
+* Ensure that the code is up-to-date with the `main` branch.
+* Include a description of the proposed changes and how to test them.
+-->
+
+Part of #349955. Follow-up to #351919 and #352009.
+
+The description of `chat.copilot.modelRouter.enabled` says this machine's routers are registered with the remote agent hosts that VS Code connects to directly. It did not say what happens for a machine reached through GitHub Environments. It now adds:
+
+> Routers are not registered with a machine reached through GitHub Environments, which offers the routers in its own folders.
+
+Why that is the behavior:
+
+- The window does not register routers over a relay connection (`registersModelRouters` in `agentHostModelRouterRegistrar.ts`).
+- The host refuses model sources from relay clients (""Model sources are unavailable to relay clients"" in `protocolServerHandler.ts`), since a source is shared across the host.
+- The host reads the routers in its own folders, and adds their rows to the model list it builds for a caller that brings its own credential (`getModelsForCredentials` in `copilotAgent.ts`).
+
+Text only; no behavior changes.
+
+### How to test
+
+Open Settings, search for `chat.copilot.modelRouter.enabled`, and read the description.
+
+### Validation
+
+- `pnpm run oxlint src/vs/platform/agentHost/common/agentHostStarter.config.contribution.ts`: passed.
+- The pre-commit hygiene check: passed.
+- To check the new sentence's second half, I ran a throwaway test locally, not part of this PR: an agent with two models and two router files in its folders, asked for the models of a caller with its own credential, returned both routers' rows.
+- Not tested over a real GitHub Environments connection.
+",2026-12-04T20:52:54+00:00,https://github.com/microsoft/vscode/pull/352059
+microsoft/vscode#351889,agentHost: log pull request merge and merge queue decisions,"Pull request artifacts sometimes do surprising things with the merge queue, such as not adding a ready pull request, not adding it again after a removal, or reporting an uncertain outcome. Their logs did not say why. This change makes the agent host log enough to reconstruct those cases afterwards.
+
+## What is logged
+
+All lines are at info level in the agent host log, so the default log level captures them. State that is checked on every 60-second poll is only logged when it changes, and the brief loading or stale status of a refresh never logs a line.
+
+- **Pull request state** (once per pull request): each change of what decides merging. That covers state and head, base, `mergeable`, `mergeStateStatus`, review decision, whether the account can merge, whether the merge queue is required, GitHub auto-merge, the queue entry with its state and position, the last queue removal (reason, who removed it, merge group and its failed checks), required checks (failed, pending or missing), unresolved threads and fragment errors.
+- **Automation decisions** (per artifact binding): the configuration in effect, and for each enabled option what it decided and why. For example: `merge: merge state is BLOCKED: required checks are not ready`, `merge: already in the merge queue (AWAITING_CHECKS)`, `merge: not adding it to the merge queue again after its removal (manual, …)`, or `merge: requested run … for head …`. It also logs retry times, waits on unsettled or uncertain runs, and automatic merging being turned off because the checkout changed.
+- **Merge, enqueue and mark-ready runs**: preparation, the authoritative state from GitHub's merge preparation, the exact condition behind any skip, the dispatched operation and merge method, and GitHub's response: queued with its entry, already queued, merged with its commit, or confirmed after an uncertain response. Failures include the error kind, status code and message. Reconciliation logs what was recorded and what GitHub now reports.
+- **Merge queue tracking**: entering the queue at a head, and leaving it by merge, close, head change or removal (with the reason), or while still waiting for GitHub to report why.
+- **Run ledger** (`[ArtifactIntegrations]`): every persisted artifact run state change with its reason, such as blocked, cancelled after revocation, interrupted with an unknown outcome, or completed.
+- **Mutation service**: merge and enqueue results, and how an uncertain response was reconciled.
+
+To keep the reasons in one place, `isPullRequestArtifactMergeable` is now defined as the absence of a blocker from a new `getPullRequestArtifactMergeBlocker`. It applies the same conditions and returns a short English reason when one fails. A queued pull request is reported as already queued even though GitHub leaves its mergeability incomplete. The automatic-merge checkout check now returns its reason the same way, instead of a boolean.
+
+No behavior changes: the user-facing (localized) skip reasons and every gate are unchanged.
+
+## Example
+
+From the new test, automatic merging adds a pull request to its queue, then someone removes it:
+
+```
+[GitHubPullRequestArtifact] octo/repo#42 in <session>: Automation: merge: requested run <id> for head head
+[ArtifactIntegrations] github.pullRequest merge run <id> (automation): queued -> preparing
+[GitHubPullRequestArtifact] octo/repo#42 in <session>: merge run <id> (automation): GitHub merge preparation: open head=head base=main@base mergeable=MERGEABLE mergeState=CLEAN … queueRequired=true autoMerge=false checks=passed …
+[GitHubPullRequestArtifact] octo/repo#42 in <session>: merge run <id> (automation): adding head head to the merge queue
+[GitHubPullRequestArtifact] octo/repo#42 in <session>: merge run <id> (automation): GitHub queued it (entry queue)
+[GitHubPullRequestArtifact] octo/repo#42: open head=head … queue={AWAITING_CHECKS at position 2, entry MQE1} …
+[GitHubPullRequestArtifact] octo/repo#42 in <session>: Entered the merge queue at head head (entry MQE1, AWAITING_CHECKS)
+[GitHubPullRequestArtifact] octo/repo#42 in <session>: Removed from the merge queue: manual, at 2026-11-17T07:09:23Z, by octocat, event R1
+[GitHubPullRequestArtifact] octo/repo#42 in <session>: Automation: merge: not adding it to the merge queue again after its removal (manual, …)
+```
+
+## How to test
+
+- `./scripts/test.sh --run src/vs/platform/agentHost/test/node/githubPullRequestArtifactIntegration.test.ts --run src/vs/platform/agentHost/test/common/githubPullRequestArtifact.test.ts --run src/vs/platform/github/test/node/pullRequestMutationService.test.ts --run src/vs/platform/artifactIntegrations/test/common/artifactIntegrations.test.ts --run src/vs/platform/artifactIntegrations/test/common/artifactIntegrationProtocol.test.ts --run src/vs/platform/agentHost/test/node/agentHostPullRequestLifecycleOperationHandler.test.ts`: passed (311 tests). New tests cover the merge queue log trail, including that polls whose refreshes make fragments stale or clear a fragment that keeps failing add no lines, the merge blocker reasons, and that overlapping prompt progress and completion log the persisted run states.
+- `pnpm run typecheck-client`: passed.
+- `pnpm run oxlint` on the changed files: passed.
+
+Not run: a live merge queue on GitHub.
+
+",2026-12-04T05:08:16+00:00,https://github.com/microsoft/vscode/pull/351889
+microsoft/vscode#351763,sessions: never drop an owned workspace past fifty workspaces,"<!-- Thank you for submitting a Pull Request. Please:
+* Read our Pull Request guidelines:
+  https://github.com/microsoft/vscode/wiki/How-to-Contribute#pull-requests
+* Associate an issue with the Pull Request.
+* Ensure that the code is up-to-date with the `main` branch.
+* Include a description of the proposed changes and how to test them.
+-->
+
+## Why
+
+The Agents window keeps at most 50 workspaces, and opening or touching one moves it to the front. The least recently used entry fell off the end even when the Agents window owned it. Its file stayed under `AgentsWorkspaces/<uuid>/`, and nothing lists it again, so the workspace was gone for good.
+
+## What changed
+
+- `sessionWorkspacesService.ts`: `_replace` and `_upsert` cap the list with `capUnownedWorkspaces`. It keeps every owned workspace and drops the least recently used of the others past 50 (`MAX_UNOWNED_WORKSPACES`, formerly `MAX_MANAGED_WORKSPACES`). The order of the list is unchanged.
+- `sessionWorkspacesService.test.ts`: a new test with 51 owned workspaces and 51 opened `.code-workspace` files. Without the fix it fails, because the cap drops every owned workspace.
+
+## Scope
+
+An owned workspace now leaves the list only through Remove Workspace. Workspace files the user opened keep the 50 cap. Not in this PR: Remove Workspace without Delete still leaves an owned workspace's file on disk.
+
+## Tradeoffs
+
+The number of owned workspaces is no longer capped, so their list grows with every workspace the user creates and doesn't remove. Each entry is a small JSON object in application storage.
+
+## Blast Radius
+
+Only the stored list of Agents window workspaces (`sessions.workspaces`). Nothing changes while the list holds 50 or fewer entries.
+
+## Verification
+
+- `./scripts/test.sh --run src/vs/workbench/contrib/sessions/test/browser/sessionWorkspacesService.test.ts`: 46 passing. The new test on the commit before the fix: 1 failing.
+- `pnpm run oxlint` on both changed files: passed.
+- `pnpm run typecheck-client`: passed.
+- UI scenario on a dev build (macOS) with 50 owned workspaces seeded in a throwaway profile, then a 51st created through New Workspace...:
+  - Before the fix, the first-created workspace disappeared from the sessions list and the workspace picker, and its file stayed on disk.
+  - With the fix, it stays listed.
+",2026-12-03T13:27:45+00:00,https://github.com/microsoft/vscode/pull/351763
+microsoft/vscode#351919,Register the user's model routers with remote agent hosts,"<!-- Thank you for submitting a Pull Request. Please:
+* Read our Pull Request guidelines:
+  https://github.com/microsoft/vscode/wiki/How-to-Contribute#pull-requests
+* Associate an issue with the Pull Request.
+* Ensure that the code is up-to-date with the `main` branch.
+* Include a description of the proposed changes and how to test them.
+-->
+
+Part of #349955. Builds on #351895, which split the registrar that this PR uses.
+
+## What it does
+
+An agent host reads model routers from the folders of its own machine, so a session on a remote host did not offer the routers the user has on this machine. With this PR the window registers them with each remote host as model sources, and a remote session offers the routers a local one does. #351555 made a host list and run a router registered this way. Everything is behind `chat.copilot.modelRouter.enabled`, which is off by default.
+
+The commits:
+
+1. **Move the reader of the user's router folders to shared code.** `UserModelRouterSource` and its types move from the host's catalog to `platform/agentHost/common/modelRouterFiles.ts`, so the window reads the folders with the code the host uses. A file it read now also carries its text.
+2. **Two openings in the shared registrar.** `_resetContributions()` and `_removeSource()` become `protected`.
+3. **`AgentHostModelRouterRegistrar`**, a workbench contribution of the desktop app, in the editor window and the Agents window.
+4. to 12. Fixes from review: a host that is reconnecting, a rename, a removal that waits or is repeated, and a router that both folders have.
+
+## The rules
+
+| | |
+| --- | --- |
+| Which hosts | Every remote one. Not this machine's own host, which reads the same folders. Not a relay (Web PubSub, Mission Control) or a connection of unknown kind, where a host takes no model source. |
+| Which routers | `~/.agents/model-routers` and `model-routers` in the Copilot home, as on the host. When both have a router of one name, the first folder's is registered. |
+| Identity | The router's name: `vscode.model-router/<provider>/<name>`. Every window and device of the user registers the router of a name as the same source, so a chat that selected it keeps it from any of them. |
+| A file with errors | The hosts keep the last version this window registered, also when the edit with errors changes the router's name, and also when the other folder has a file of that name. |
+| Removal | Only once the file is known to be gone: it was removed, or it holds a valid router of another name. A folder or file that could not be read removes nothing. |
+| The setting turned off | Nothing is registered or removed until it is on again. The host stops listing routers on its own, because the setting is mirrored to it. |
+| A host that can't be told | It is reconnecting (it has no connection, or one that is not available), or its agent takes no routers for now, as when routers are turned off on it. Nothing is sent to it, and its registrar is kept with what it registered. When the host is back it gets the routers the user changed or removed meanwhile. A host that is back as another connection gets the removals. |
+| A reconnect | Registered again when the connection is available again. A host that replays what a reconnecting client missed sends no snapshot, and may have dropped this window's sources meanwhile. |
+| A router removed while a registration of it is under way | Removed whenever the host has it in the next minute, since the host may publish that registration after the removal. |
+| Consent | None asked, like the customizations a window syncs to a host. |
+
+A router of the same name in the remote machine's own folders is listed beside the registered one.
+
+## What BYOK keeps
+
+BYOK's registrar does not call the two methods that became `protected`, so it does what it did. Its 15 tests pass unchanged.
+
+## Testing
+
+- `./scripts/test.sh --reporter dot --run src/vs/workbench/contrib/chat/test/browser/agentSessions/agentHostModelSourceRegistrar.test.ts`: 30 passing.
+- `./scripts/test.sh --reporter dot --runGlob ""vs/platform/agentHost/test/**/*.test.js""`: 19429 passing, 79 pending.
+- `./scripts/test.sh --reporter dot --runGlob ""vs/workbench/contrib/chat/test/browser/{agentSessions,widget/input/modelPicker,chatManagement}/**/*.test.js""`: 4616 passing, 2 pending.
+- `pnpm run typecheck-client`, `pnpm run valid-layers-check`, `pnpm run oxlint` on the changed files: clean.
+
+Thirteen tests are new. Each fails when the behaviour it names is taken out:
+
+- Routers are registered with a remote host, and with no local host or relay.
+- A file with errors, also one that renames the router, and a folder that cannot be read keep the registered router. A removed file removes it.
+- A file that gives its router another name removes the old name and registers the new one, also when another file already has the new name.
+- A router that both folders have keeps the first folder's last good version while that file has errors, and becomes the second folder's once the first file is a valid router of another name.
+- A router registered from the second folder is registered from the first folder once that has a valid file of its name, and stays the first folder's while that folder can't be listed.
+- A host that was reconnecting gets the routers the user changed and removed meanwhile, whether it had no connection or one that was not available.
+- A file renamed to another case of its name, on a file system that ignores case, is still the router's file.
+- A host that is back as another connection is told the routers the user removed meanwhile.
+- A host that is back as another connection still has a router removed that it publishes late.
+- A host that took no routers for a while gets the router the user changed meanwhile.
+- A reconnect without a snapshot registers the routers again.
+- A router removed while its registration is under way is removed once the host publishes it and is connected.
+- A router removed while a newer version of it was being registered is removed again when the host publishes that version.
+
+Checked in a running Agents window against a second agent host on the same machine. The host had its own home folder with no routers in it, and was reached through a proxy that can drop the connection.
+
+| Step | Result |
+| --- | --- |
+| Open the picker of a session on the remote host | The routers of this machine are listed |
+| Send a message with a router selected | The remote host picks a route and runs the turn on its model |
+| Drop the connection for 15 seconds, and meanwhile edit one router and delete another | When the window is back, the host gets the removal and the new text |
+| Drop the connection for 40 seconds | The host drops the routers after 30 seconds. The window reconnects with a replay and registers them again within 0.1 seconds. The chat is back on its router about 0.4 seconds later (with #351918), and the next message is routed |
+| Save an edit with errors that also renames the router | Nothing is sent. The host keeps the last version |
+| Edit the router's name and a route (*) | The host has the new text within a second. The chat stays on the router, under its new name |
+| Delete the file, then put it back (*) | Removed from the host within a second, then registered again |
+| Turn the setting off, then on (*) | The routers leave the remote picker, then return. Nothing is removed from the host |
+| Restart the host (*) | The window reconnects and registers the routers again |
+| Reload the window (*) | The chat is back on its router 1 to 3 seconds after its picker appears |
+
+(*) Checked before the last nine commits, and not repeated after them. The other rows were checked before the last seven commits.
+
+## Known limits
+
+- After a drop longer than 30 seconds, the picker shows the default model for a fraction of a second before the chat's router is back. A message sent in that moment was not tested, and may go out on the default model.
+- A window opened while a router's file has errors registers nothing for it. If no other window has the router, the host drops it 30 seconds after the last one that had it disconnects.
+- Not covered: relays, web windows, and a session that runs after its window closed, since the host drops a window's sources 30 seconds after it disconnects.
+- A changed router whose registration is lost with the connection, in the moment before the host receives it, is not sent again until its next change. The shared registrar records a source as sent when it dispatches it, as it does for BYOK. Likewise a router changed while its host is away is not sent to a host that comes back as another connection.
+- The text of a registered router can be read by every client connected to that host.
+",2026-12-04T15:31:19+00:00,https://github.com/microsoft/vscode/pull/351919
+microsoft/vscode#351790,Tool to check out a PR when a link/reference is in the prompt,Fixes https://github.com/microsoft/vscode/issues/347221,2026-12-04T17:12:04+00:00,https://github.com/microsoft/vscode/pull/351790
+microsoft/vscode#346985,Preserve targets when overwrite source is missing,"Fixes #346975
+
+An overwrite-enabled move or copy currently deletes its existing destination before discovering that the source is missing. Stat the source immediately before the destructive deletion so the operation fails while preserving the destination.
+
+The check stays in the actual overwrite operation. Preflight must continue to allow sources created by earlier edits in a batch; atomic moves and case-only renames retain their existing paths.
+
+Eight new regressions cover move/copy, same/cross provider and file/nonempty-folder targets. All eight fail before the fix and pass afterward. Validation also passed 41 disk move/copy tests, 11 atomic/in-memory checks, 12 symlink overwrite combinations and targeted ESLint.
+
+An actual extension-host reproduction on installed VS Code 1.145.2 loses the destination in all four public-API cases; patched main preserves all four while still reporting `FileNotFound`. This is bounded protection for an already-missing source, not a general transactional-copy guarantee.
+",2026-12-04T22:02:44+00:00,https://github.com/microsoft/vscode/pull/346985
+microsoft/vscode#351711,Automations: Fix duplicate unavailable warnings,"## Motivation
+
+When disabled automations are hidden, remote discovery can display the same unavailable-host warning in both the empty state and partial banner. This PR gives warning presentation one owner that follows the rendered catalogue.
+
+<details>
+<summary>Code stats</summary>
+
+- **Total diff:** +358/-109
+- **Implementation:** +112/-105 across 1 file
+- **Tests:** +246/-4 across 1 file, 8 added
+- **Documentation:** +0/-0 across 0 files
+- **Split:** 46.5% implementation, 53.5% tests, 0% documentation
+- **Changed-line coverage:** 100% (112/112)
+
+<details>
+<summary>Where the change lives</summary>
+
+- 🎯 `automationsView.ts`: +112/-105 (46.5%). Owns warning placement, announcements, and focus handoff.
+- `automationsView.test.ts`: +246/-4 (53.5%).
+
+</details>
+
+<details>
+<summary>Critical path</summary>
+
+```mermaid
+flowchart LR
+  A[""Filtered cards and main layout""] --> B[""🎯 Committed catalogue snapshot""]
+  B --> C[""One warning observer""]
+  D[""Remote and configuration changes""] --> C
+  C --> E[""Centered warning or partial banner""]
+```
+
+</details>
+</details>
+
+<details>
+<summary>Change breakdown</summary>
+
+| Category | What it does | Implementation | Tests | Files |
+|---|---|---|---|---|
+| Warning ownership | Replaces independent visibility writers with one status observer | +112/-105 | +0/-0 | <details><summary>1 file</summary>🎯 `automationsView.ts`</details> |
+| Regression protection | Exercises hidden definitions, late discovery, focus, announcements, and DOM stability | +0/-0 | +246/-4 | <details><summary>1 file</summary>`automationsView.test.ts`</details> |
+| **Total** | | **+112/-105** | **+246/-4** | **2 files** |
+
+</details>
+
+## Changes made
+
+- Render warnings from a snapshot published after card layout, so empty and populated states cannot both display them.
+- Keep Manage Remotes links stable and preserve their focus when warning placement changes in either direction.
+- Announce shown or changed warnings through the exposed polite status region without repeating connection-only updates.
+- Add regressions for late remote discovery, hidden definitions, focus/error transitions, announcements, and connection-only updates.
+
+Validated with 288 passing tests, client typecheck, scoped lint, and matched Code OSS captures using controlled provider state. Natural remote transport and spoken screen-reader output were not exercised.
+
+![Before and after with identical controlled provider state](https://raw.githubusercontent.com/benvillalobos/vscode/pr-assets/automations/single-warning-b01cf36f.png)
+",2026-12-03T18:15:44+00:00,https://github.com/microsoft/vscode/pull/351711
+microsoft/vscode#352047,Fix model picker button for direct endpoint configuration,Fixes the `+` button being incorreclty disabled in remote agent hosts that support direct endpoints,2026-12-04T21:31:03+00:00,https://github.com/microsoft/vscode/pull/352047
+microsoft/vscode#351827,agentHost: stabilize Linux Codex E2E fixtures,"<!-- Thank you for submitting a Pull Request. Please:
+* Read our Pull Request guidelines:
+  https://github.com/microsoft/vscode/wiki/How-to-Contribute#pull-requests
+* Associate an issue with the Pull Request.
+* Ensure that the code is up-to-date with the `main` branch.
+* Include a description of the proposed changes and how to test them.
+-->
+
+
+Two Linux Codex E2E cases could fail before reaching their assertions when overlapping Bubblewrap setup removed a temporary protected directory. Use the existing fixture helper for the input-draft workspace and the nested workspace in the session-filter test, so the directories belong to the fixtures. This leaves the sandbox permissions and assertions unchanged.
+
+Focused macOS replay passed. A Linux container check verified the directory setup for both fixture shapes; the full Linux E2E cases are left to CI.
+
+(Written by Copilot)
+",2026-12-03T18:51:18+00:00,https://github.com/microsoft/vscode/pull/351827
+microsoft/vscode#352003,"Revert ""Use blue keywords in 2026 themes (#350348)""","This reverts commit 1567e37a58873e8e1103e815d7eb8e753abe80bd.
+
+Refs #350348
+
+## Description
+
+#350348 changed the syntax palette of Dark 2026 and Light 2026 for everyone who had explicitly selected these themes:
+
+| Scope | Before (1.148) | After (1.149) |
+|---|---|---|
+| `keyword` (`const`, `let`, …) | `#ff7b72` | `#569cd6` |
+| `storage`, `storage.type` | `#ff7b72` | `#569cd6` |
+| `keyword.control` (`return`, `await`, `import`, `export`) | `#C586C0` (inherited) | `#569cd6` |
+
+Declarations and control flow are now the same blue, so the distinction between them is gone. That distinction was one of the main reasons to choose Dark 2026. A theme the user picked on purpose shouldn't have its syntax colors changed in a minor release without notice. If a blue-keyword variant is wanted, it could ship as a separate theme or be opt-in.
+
+The conflict in `defaultThemeColors.test.ts` was resolved by keeping the later remote indicator test (#350666) and removing only the blue-keyword test that #350348 introduced.
+
+## How to test
+
+1. Select **Dark 2026** (`Preferences: Color Theme`).
+2. Open a TypeScript file containing e.g. `const x = await foo(); return x;` and `import`/`export` statements.
+3. Verify that `const` is `#ff7b72`, `return`/`await`/`import`/`export` are `#C586C0`, and function calls are still `#d2a8ff`.
+4. Run `defaultThemeColors.test.ts` and the colorize tests (`npm run test-extension -- -l vscode-colorize-tests`).",2026-12-04T16:13:46+00:00,https://github.com/microsoft/vscode/pull/352003
+microsoft/vscode#351709,Automations: Stop warning about disconnected agent hosts,"<!-- Thank you for submitting a Pull Request. Please:
+* Read our Pull Request guidelines:
+  https://github.com/microsoft/vscode/wiki/How-to-Contribute#pull-requests
+* Associate an issue with the Pull Request.
+* Ensure that the code is up-to-date with the `main` branch.
+* Include a description of the proposed changes and how to test them.
+-->
+
+## Motivation
+
+Disconnected agent hosts are not warning states. Shutting down WSL, for example, should not produce an Automations warning. This PR removes those warnings while keeping genuine failures visible and disconnected hosts available in Manage Remote Environments.
+
+<details>
+<summary>Code stats</summary>
+
+- **Total diff:** +276/-94 across 10 files.
+- **Implementation:** +36/-72 across 6 files.
+- **Tests:** +240/-22 across 4 files, 10 added.
+- **Documentation:** +0/-0 across 0 files.
+- **Split:** 29.2% implementation, 70.8% tests, 0.0% documentation.
+- **Changed-line coverage:** not measured. The Electron runner passed all 325 selected tests with `--coverage`, but emitted an empty LCOV report.
+
+<details>
+<summary>Where the change lives</summary>
+
+- [automationsView.test.ts](src/vs/sessions/contrib/sessions/test/browser/automationsView.test.ts): +116/-9.
+- [automationsTable.test.ts](src/vs/sessions/contrib/automations/test/browser/automationsTable.test.ts): +83/-6.
+- [remoteAgentHostSessionsProvider.test.ts](src/vs/sessions/contrib/providers/remoteAgentHost/test/browser/remoteAgentHostSessionsProvider.test.ts): +22/-0.
+- [automationsView.ts](src/vs/sessions/contrib/sessions/browser/views/automationsView.ts): +12/-27.
+- [automationCataloguePresentation.test.ts](src/vs/sessions/contrib/sessions/test/browser/automationCataloguePresentation.test.ts): +19/-7.
+- 🎯 [automationCataloguePresentation.ts](src/vs/sessions/contrib/sessions/browser/views/automationCataloguePresentation.ts): +3/-16. Suppresses disconnected reasons for every host type.
+- 🎯 [automationsModalWidget.ts](src/vs/sessions/contrib/automations/browser/automationsModalWidget.ts): +6/-5. Removes disconnected-only warning styling and generic unavailable status.
+- [automationsAccessibility.ts](src/vs/sessions/contrib/sessions/browser/views/automationsAccessibility.ts): +6/-20. Preserves catalogue state without announcing disconnect warnings or authoritative empty data.
+- [reconnectableAgentHostAutomationStore.ts](src/vs/workbench/contrib/sessions/providers/agentHost/browser/reconnectableAgentHostAutomationStore.ts): +2/-2.
+- [remoteAgentHostSessionsProvider.ts](src/vs/workbench/contrib/sessions/providers/remoteAgentHost/browser/remoteAgentHostSessionsProvider.ts): +7/-2. Preserves incompatible-handshake failures.
+
+</details>
+
+<details>
+<summary>Critical path</summary>
+
+```mermaid
+flowchart LR
+  A[""🎯 automationCataloguePresentation.ts<br/>omit disconnected reasons""] --> B[""automationsView.ts<br/>hide disconnected-only warning""]
+  A --> C[""automationsModalWidget.ts<br/>keep counts informational""]
+  A --> D[""automationsAccessibility.ts<br/>match visible status""]
+```
+
+</details>
+</details>
+
+## Changes made
+
+- Remove disconnected-host warnings from Automations cards, the alternative modal and Accessible View.
+- Preserve genuine provider failures, unavailable-operation guards and informational remote counts.
+- Cover mixed providers, empty and populated catalogues, warning transitions and accessibility.
+- Use neutral unavailable-empty wording, preserve unavailable state for accessible empty-data checks, and keep incompatible protocol handshakes actionable.
+
+<details>
+<summary>Validation</summary>
+
+After merging latest main:
+
+- `corepack pnpm run build-fast --client-only`: passed.
+- `corepack pnpm run typecheck-client`: passed.
+- After addressing review: `.\scripts\test.bat --force-device-scale-factor=1 --reporter dot --run src\vs\sessions\contrib\sessions\test\browser\automationsView.test.ts --run src\vs\sessions\contrib\sessions\test\browser\automationCataloguePresentation.test.ts --run src\vs\sessions\contrib\automations\test\browser\automationsTable.test.ts --run src\vs\sessions\contrib\providers\remoteAgentHost\test\browser\remoteAgentHostSessionsProvider.test.ts --run src\vs\sessions\contrib\providers\agentHost\test\browser\agentHostAutomationStore.test.ts`: 865 passed.
+- `.\scripts\test.bat --isolate --force-device-scale-factor=1 --reporter dot --run src\vs\sessions\contrib\sessions\test\browser\automationsView.test.ts --run src\vs\sessions\contrib\providers\remoteAgentHost\test\browser\remoteAgentHostSessionsProvider.test.ts`: both passed alone.
+- `corepack pnpm run oxlint <six TypeScript files changed during review>`: passed; `git diff --check`: passed.
+- `.\scripts\test.bat --force-device-scale-factor=1 --reporter dot --run src\vs\sessions\contrib\sessions\test\browser\automationCataloguePresentation.test.ts --run src\vs\sessions\contrib\sessions\test\browser\automationsView.test.ts --run src\vs\sessions\contrib\automations\test\browser\automationsTable.test.ts --run src\vs\sessions\contrib\sessions\test\browser\sessionsViewMenu.test.ts`: 402 passed.
+
+Before that merge, with the same seven changed files:
+
+- Nine related suites covering rendering, provider aggregation, runner guards, dialogs, styles, listing and the Agent Host store: 722 passed.
+- Three changed test files run with `--isolate`: all passed.
+- `corepack pnpm run oxlint <seven changed TypeScript files>`: passed.
+- Real Windows Code OSS walkthrough: 12 asserted steps passed, including WSL reconnect/disconnect/stopped status, cards/modal, Accessible View, Accessibility Help and focus restoration. No automation was created or run.
+
+Pixel-exact style checks use explicit 1x scale. Three failures at the machine's default fractional scale also reproduced on the unchanged baseline.
+
+To check manually: connect a WSL host, disconnect it, stop that distribution, then open Automations. There should be no disconnected-host warning. Manage Remote Environments should still list it as Stopped. Repeat with `chat.automations.modal` enabled to check the alternative layout.
+
+Not exercised live: persisted populated catalogues, actual SSH/tunnel outages, physical screen-reader speech or other operating systems.
+
+The recorded native walkthrough predates the review follow-up; its neutral empty-heading, accessible empty-data and incompatible-handshake changes were validated by the automated suites above, not a second native walkthrough.
+
+</details>
+",2026-12-03T08:12:45+00:00,https://github.com/microsoft/vscode/pull/351709
+microsoft/vscode#352040,Pin insider builtin extensions,Remove unused support for pulling `latest` version of extensions into Insiders builds. ,2026-12-04T19:37:11+00:00,https://github.com/microsoft/vscode/pull/352040
+microsoft/vscode#351823,sessions: enable comparison tools by default in Insiders,"Enable `sessions.chat.compareAgents.tools.enabled` by default in non-Stable builds. Stable continues to default to off, and saved preferences and the Compare Models prerequisite still apply.
+
+Tracked in microsoft/vscode-internalbacklog#10623.
+
+Validation:
+- `pnpm run oxlint` for the changed TypeScript files
+- `pnpm run build-fast --client-only`
+- `scripts/test.sh --run vs/sessions/contrib/sessionComparison/test/browser/modelEvaluationTools.test.js` (32 passing)",2026-12-03T19:04:29+00:00,https://github.com/microsoft/vscode/pull/351823
+microsoft/vscode#352060,agentHost: start the client's keyboxd before forwarding it,"<!-- Thank you for submitting a Pull Request. Please:
+* Read our Pull Request guidelines:
+  https://github.com/microsoft/vscode/wiki/How-to-Contribute#pull-requests
+* Associate an issue with the Pull Request.
+* Ensure that the code is up-to-date with the `main` branch.
+* Include a description of the proposed changes and how to test them.
+-->
+
+## Problem
+
+When the client's GnuPG uses keyboxd (`use-keyboxd`), the Agent Host forwards the client's keyboxd socket and, as it does not need them then, imports none of the client's public keys. Forwarded connections cannot start keyboxd on demand, though, and describing the client's agents only ran `gpg-connect-agent updatestartuptty /bye`, which starts the GPG agent but not keyboxd. So while the client's keyboxd was not running yet, connections to the forwarded socket failed (""Failed to connect to the keyboxd …""), `gpg` in the Agent Host found none of the client's public keys, and signing and verifying failed.
+
+## Fix
+
+Like Dev Containers, `AgentHostClientForwardingMainService.describe()` now also runs `gpg-connect-agent --keyboxd /bye` (what `gpgconf --launch keyboxd` runs) when the client's GnuPG uses keyboxd. It runs alongside `updatestartuptty`, as they start different daemons, and `describe()` awaits it. The Agent Host awaits `describe()` before it listens on the keyboxd socket. A failure does not fail `describe()`; its reason is logged once, like a failure to connect to an agent.
+
+## Testing
+
+- New unit test: `describe()` starts keyboxd only when GnuPG uses it, returns only after it started, and logs a failure to start it once. It fails without the fix.
+- `pnpm run typecheck-client`: passed.
+- `pnpm run build-fast`: passed.
+- `scripts\test.bat --run src/vs/platform/agentHost/test/node/agentHostClientForwarding.test.ts`: 12 passing.
+- `pnpm run oxlint` on the changed files: passed.
+- Manually in WSL (Ubuntu, GnuPG 2.4.8) with `use-keyboxd` in a temporary `GNUPGHOME`: after `gpgconf --kill keyboxd gpg-agent`, the keyboxd socket did not exist. The compiled `describe()` returned `{ sshAgent: true, gpgAgent: true, keyboxd: true }`, after which keyboxd answered `OK Keyboxd 2.4.8 at your service` on its socket. As a control, `gpg-connect-agent updatestartuptty /bye` alone left the keyboxd socket missing. Starting both daemons concurrently also worked.
+- Not tested: a Windows (Gpg4win) client, and signing end to end in an Agent Host session.
+",2026-12-04T20:52:54+00:00,https://github.com/microsoft/vscode/pull/352060
+microsoft/vscode#352041,build: key built-in extension caches by source and checksum,"Include complete extension definitions, gallery source, and relevant build target in the cache key so a changed pinned asset cannot reuse stale extracted files.
+
+",2026-12-04T19:37:11+00:00,https://github.com/microsoft/vscode/pull/352041
+microsoft/vscode#351846,tests: wait for native browser network filtering,"<!-- Thank you for submitting a Pull Request. Please:
+* Read our Pull Request guidelines:
+  https://github.com/microsoft/vscode/wiki/How-to-Contribute#pull-requests
+* Associate an issue with the Pull Request.
+* Ensure that the code is up-to-date with the `main` branch.
+* Include a description of the proposed changes and how to test them.
+-->
+
+Stabilizes the agent browser storage integration test by waiting for native network filtering before checking isolation. Awaiting extension configuration updates does not wait for the Electron main process's file-watched settings reload.
+
+The readiness probe uses an actual browser request rather than a fixed delay. Existing cookie isolation and denied-request assertions remain unchanged.
+
+Locally verified with a temporary three-second main-process settings reload delay: the original test reproduces the denied-request assertion failure, while the fixed test passes. The fixed test still fails if filtering remains unavailable. All temporary production changes were removed.
+
+`./scripts/test-integration.sh --suite api-folder --grep '^chat - browser tools'` passed: 11 tests passed, with one existing skipped test.
+
+(Written by Copilot)
+",2026-12-03T21:39:38+00:00,https://github.com/microsoft/vscode/pull/351846
+microsoft/vscode#351602,"Named layouts: same layouts in all profiles, with pinned view containers","<!-- Thank you for submitting a Pull Request. Please:
+* Read our Pull Request guidelines:
+  https://github.com/microsoft/vscode/wiki/How-to-Contribute#pull-requests
+* Associate an issue with the Pull Request.
+* Ensure that the code is up-to-date with the `main` branch.
+* Include a description of the proposed changes and how to test them.
+-->
+
+This continues named layouts (#348819) after #350570. Layouts become the same in all profiles, a layout keeps the view containers that a window doesn't have, and a layout remembers which view containers are pinned to the bars of the side bars and the panel. Everything is still behind the experimental setting `workbench.namedLayouts.enabled`, off by default.
+
+## What changes
+
+**Layouts are the same in all profiles**
+
+- Named layouts are stored in the application storage, not per profile, and are still not synced. The keys keep their names, `workbench.namedLayouts.layout.<id>.<part>`.
+- A profile switch keeps the active layout. The handling of profile switches and of windows that start in another profile, and the stored profile of the active layout, are removed.
+- Layouts that a profile with its own storage stored so far are no longer listed. Those of the default profile still are, as the default profile stores its state in the application storage.
+
+**A layout keeps the view containers that a window doesn't have**
+
+For example a view container of an extension that is not installed in the window's profile.
+
+- Saving writes only the values of a part that the window changed (visible, size, position, maximized, view container), merged into what is stored. A part that shows a fallback for a view container that the window doesn't have keeps the stored view container until the user opens another one there. As a side effect, two windows that change different values of the same part keep both changes.
+- When a view container goes away while its layout is active, as an extension is uninstalled or the profile switches, a part that showed it opens another one, or hides when it has no other one left. Neither is a change of the layout: the layout keeps the view container and the part visible. The named layouts service knows the part showed it because the part closes it after it was deregistered. When the part showed another view container that the user opened, that one replaces the removed one in the layout, as for any view container the user opens. When the removed view container is itself one that the user opened since the layout applied or was saved, it replaces the layout's view container right away, as the part no longer shows it when the layout is saved. Only that value of the part is written.
+- A window that starts with a named layout active no longer applies a part only because its stored view container is one that the window doesn't have, which would create the workbench grid again on each start.
+- The view container shows where the window has it when the layout next applies (a switch or a reload).
+
+**A layout remembers the pinned view containers**
+
+- A layout stores the view containers of the bars of the primary side bar, the panel and the secondary side bar, in their order, with whether they are pinned.
+- While a named layout is active, the window has its own pinned view containers, which it keeps for its workspace. Pinning, unpinning or moving a view container then changes neither the other windows of the profile nor the profile. The Default layout shares the pinned view containers of the profile, as without named layouts, and follows the changes of other windows.
+- The pinned view containers are saved into the active layout as they change, not when the layout is saved like the rest. Otherwise a change could be lost to something that comes before the save: a bar drops a view container as its extension is uninstalled, also one that the user just unpinned or moved.
+- Saving merges what the window changed into the stored layout, as for the values of a part: the view containers that it pinned, unpinned or added, and its order only when it reordered the bar. What another window changed of the other view containers of the bar stays, although this window's own list doesn't show it until the layout applies again.
+- While named layouts are disabled, the window shares the pinned view containers of the profile, also when it starts with a named layout active, and the workspace's own list is removed. Once they are enabled again, the window has the active layout's pinned view containers again.
+- A window that starts without a named layout active, as named layouts are disabled or its active layout was deleted in another window, removes the workspace's own list in a `BlockStartup` contribution, before the bars read it as the workbench renders. Otherwise the bars would show the old layout's pinned view containers until the named layouts service is created after the window restored. That costs two storage reads and up to three removes of keys that usually don't exist, which write nothing.
+- A layout keeps the pinned view containers that the window doesn't have, each after the one that it follows in the layout. A view container that newly appears in a bar was added by the bar, pinned, as it was registered, and isn't a change of the layout, whether the bar stores it before or after the named layouts service learns of the registration (a bar that was created again learns of it after). Anything else about it, such as the user unpinning it, is a change. A view container that the bar had before isn't one that it adds, also one that it kept while it wasn't registered, so the user's first move of it is a change too.
+- When the window gets the pinned view containers of a layout that doesn't have a registered view container, the bar adds it and stores it right away, so what is stored is what the bar shows. Otherwise the bar would store it only with its next change, which then couldn't be told apart from a change of the user.
+- The named layouts service compares and saves only the pinned entries of view containers that are registered in the bar's part. A view container that is deregistered or moves to another part isn't a change: a bar unpins it before it drops it and stores each step, and neither step is saved. The stored layout keeps the entry as it was. The window's baseline keeps the view containers that the bar keeps while they aren't registered, so that once one is registered and the user moves it, that is a change.
+- When another window deletes the active layout, the window shares the pinned view containers of the profile again.
+
+**Changes outside named layouts**
+
+- `IPaneCompositePartService` gets `getPinnedViewContainers(location)`, which returns what the bar of a part shows, also view containers that are not registered, and `setWindowPinnedViewContainers(location, pinnedViewContainers | undefined)`, which gives the window its own pinned view containers for that bar, or with `undefined` makes it share those of the profile again. The parts implement them through `IPaneCompositePart`. It also gets `onDidChangePinnedViewContainers`, which fires with the location of a bar whose pinned view containers change, in this or in another window.
+- `PaneCompositeBar` reads and writes its pinned view containers in the workspace storage under its existing key while the window has its own, and in the profile storage otherwise, and follows changes of both. Bars of the same part, such as the activity bar and the title of the side bar, share the key and stay in sync. When the window gets its own pinned view containers, a bar stores the registered view containers that it shows and they don't have, also those that it showed before, as when the window gets the profile's that another window stored without them; it doesn't for those of the profile, which it only reads.
+- The Agents window's `IPaneCompositePartService` and the test services implement the new methods.
+
+**Known limitations**
+
+- When a view container goes away and comes back during one session, the bar shows it at the end, where it adds it. The layout keeps its place until the user reorders that bar in that window.
+- When two windows reorder the same bar of a layout, the order that is saved last wins. Pinning and unpinning are merged per view container.
+- When a view container goes away while its part is hidden, and the user shows the part again before the layout is saved, the part opens another view container, which replaces the removed one in the layout: that open can't be told apart from one the user makes.
+- Other features still can't add their own state to a layout, and layouts don't include settings or the placement of views.
+
+## How to test
+
+1. Enable `workbench.namedLayouts.enabled`.
+2. Run View: New Layout... and enter ""Coding"".
+3. Right-click Run and Debug in the activity bar and hide it.
+4. Run View: Switch to Default Layout. Run and Debug shows again.
+5. Run View: Switch Layout... and pick Coding. Run and Debug is hidden again.
+6. Reload the window. Coding is still active and Run and Debug is still hidden. Switch to Default: it shows.
+7. Open a second window of the same profile while Coding is active in the first: hiding a view container in one window doesn't change the other.
+8. For a view container that a window doesn't have, create a layout that shows a view container of an extension, then apply that layout in a window without the extension, for example in another profile: the part shows another view container. Resize the part, then apply the layout again in a window with the extension: it shows the extension's view container at the new size.
+
+The unit tests cover:
+
+- Saving writes only the changed values of a part, under the key of the part, and keeps another window's change of another value of the same part.
+- A view container that the window doesn't have stays in the layout while the window saves other changes of its part, until another one opens there, and a window that starts with the layout active doesn't apply the part for it.
+- A view container that goes away while its layout is active stays in the layout until another view container opens in its part, and shows when the layout next applies where the window has it.
+- The pinned view containers of a named layout are the window's own while it is active, the Default layout shares those of the profile, also as another window changes them, and switching back applies those of the layout.
+- A layout keeps the pinned view containers that the window doesn't have in their place while the window saves other changes of their bar, and a bar adding a registered view container doesn't change the layout.
+- Pinning, unpinning or moving a view container saves it into the active layout right away, so it stays when the view container goes away before the layout is saved, and a bar adding a view container as it is registered doesn't change the layout. Once a bar dropped a view container, closing the window doesn't overwrite what another window saved into the layout.
+- While named layouts are disabled, the window shares the pinned view containers of the profile, also when it starts with a named layout active, and pinning doesn't change the layout; once they are enabled again, the window has the layout's pinned view containers again.
+- A window that starts without a named layout active, as named layouts are disabled or the active one was deleted, gives up its own pinned view containers before the bars read them, and keeps them while a named layout is active.
+- Switching between two named layouts gives the window the other layout's pinned view containers, which changes neither layout.
+- A bar unpinning a view container as it drops it, as the view container is deregistered or moves to another part, doesn't change the layout.
+- Moving a registered view container that the layout doesn't have, or one that the bar kept while it wasn't registered, changes the layout the first time, also when the layout was saved while it wasn't registered.
+- A view container that goes away doesn't save the pinned view containers of its bar over those that another window saved into the layout, whether its bar stores as it drops it or, hidden, doesn't.
+- Pinning or moving a view container keeps what another window changed of the other view containers of the bar: their pinned state, and their order unless this window reorders the bar.
+- The event of a bar fires as the window's own or the profile's pinned view containers change.
+- A bar that stores a registered view container only after the named layouts service learned of it doesn't change the layout either.
+- A view container that the user opened before the layout's view container goes away replaces it in the layout.
+- A view container that the user opened and that goes away before the layout is saved replaces the layout's view container, also when its part hides, and keeps what another window saved of the part, also when the layout's own view container goes away.
+- A part that hides as its last view container goes away stays visible in the layout, and keeps the size the user changed.
+- A bar follows the window's own pinned view containers and not those of the profile while the window has them, and those of the profile again afterwards. A bar saves the window's own pinned view containers and leaves those of the profile. A bar stores the registered view containers that it adds to the pinned view containers that the window gets, and not to those of the profile, also when the window gets those of the profile that another window stored without them.
+
+Each of these fails a test when it is broken on purpose: saving whole parts, not rebasing a removed view container, counting a missing view container at startup, storing layouts per profile, a bar that saves to the profile storage, ignores changes of the workspace storage or reads only the profile storage, never giving the window its own pinned view containers, not keeping the pinned view containers that the window doesn't have, counting a registered view container as a change, not saving pinned view containers as they change, saving them while named layouts are disabled, giving the window its own pinned view containers while named layouts are disabled, keeping them at startup while named layouts are disabled or the active layout was deleted, not reacting to the setting, copying the profile's pinned view containers instead of the layout's when the setting is turned on, taking the pinned view containers that the service gives the window as a change, taking a view container that a bar adds as the bar has it rather than pinned, keeping a dropped view container in the window's baseline, saving the unpin of a view container that a bar drops, also of one that moves to another part, taking a view container that a bar kept while it wasn't registered as one that it adds, a baseline without the view containers that a bar keeps while they aren't registered, when the layout applies or after a save, comparing the view containers that aren't registered, saving a bar's whole list instead of merging what the window changed, taking the window's order when it didn't reorder the bar, or taking the stored order when it did, taking the window's pinned state of the view containers that it didn't pin or unpin, a bar that doesn't store the registered view containers that it adds to the window's own pinned view containers, stores them only when the stored value changes, or also stores them into those of the profile, an event that misses changes of the window's own pinned view containers, saving the hide of a part whose last view container goes away, taking the whole hidden part as saved, keeping a removed view container although the part showed another one, not saving a removed view container that the user opened, saving it also when it was the layout's own, or saving the whole part for it, and storing pinned view containers with the Default layout.
+
+Validation, on Windows:
+
+- `pnpm run typecheck-client`: passed, on the latest commit.
+- `.\scripts\test.bat --run src/vs/workbench/contrib/namedLayouts/test/browser/namedLayoutsService.test.ts --run src/vs/workbench/test/browser/parts/activitybar/activitybarPart.test.ts`: 85 passing, 1 pending (pending before this change too), on the latest commit.
+- `pnpm run valid-layers-check`: passed, on the latest commit.
+- `node build/oxlint.ts` on the changed TypeScript files: passed, on the latest commit.
+- Manual check in Code OSS of steps 2 to 6: passed.
+- Manual check in Code OSS of step 8, with a test extension that contributes a view container to the activity bar: a layout created with the extension showed Explorer in a window without the extension, the side bar width changed there was saved while the extension's view container stayed in the layout, and in a window of another profile with the extension, the layout listed and showed the extension's view container at the new width.
+- Manual check in Code OSS with two windows of the same profile, on the latest commit: the first window hid Run and Debug in a named layout, and without that window switching or closing, the second window switching to that layout hid Run and Debug, while its Default layout still showed it. Turning named layouts off showed Run and Debug in both windows, and turning them on again hid it again.
+- Manual check in Code OSS, on the latest commit: a window without a test extension that contributes a view container created a layout, and a second window with the extension switched to it. The bar showed the extension's view container last and stored it for the window right away. Moving it to the top saved it into the layout at once: switching to Default showed the profile's order, and switching back showed it at the top again.
+- Manual check in Code OSS with two windows with the same named layout active, on the latest commit: the second window hid Search. The first window, which still showed Search, hid Run and Debug, then switched to Default and back to the layout, which hid both Search and Run and Debug.
+- Manual check in Code OSS of the startup, on the latest commit, sampling the activity bar over the DevTools protocol from 10 ms after the page loaded: a workspace whose named layout hid Run and Debug was opened after named layouts were disabled. The activity bar showed Run and Debug from its first render. Without the startup contribution, it first rendered without Run and Debug and showed it 0.75 s later. With named layouts enabled and the layout active, Run and Debug stayed hidden from the first render.
+",2026-12-04T16:13:46+00:00,https://github.com/microsoft/vscode/pull/351602
+microsoft/vscode#351838,chat: let the agent suggest connecting a Copilot connector,"In Copilot sessions, the agent can now offer to connect a Copilot connector when a request needs a service it can't reach yet. For example, if you ask it to write up a bug so the team can track it in Linear and Linear isn't connected, it drafts the bug and shows a card that offers to connect Linear. You choose **Connect**, **Not Now** or **Don't Suggest Again**, and the agent continues based on your choice.
+
+![A card above the chat input with the agent's reason, ""I can create the meeting notes page in your Notion workspace."", the Notion connector with its logo and description, and Connect and Not Now buttons](https://github.com/user-attachments/assets/cdc63776-16a3-452a-9f09-15809f345d97)
+
+A connector's tools become available once the current turn ends. So after you connect, the agent wraps up its turn, and the conversation continues by itself with a notice that the connector is connected. The agent then checks that it has the connector's tools before it continues.
+
+![The chat after connecting Linear: the agent says it will file the bug once the conversation continues, followed by the left-aligned notice ""Linear is now connected""](https://github.com/user-attachments/assets/7e5340e3-9fcb-4496-841f-fc0cc6afaf7d)
+
+The agent can also answer questions like ""Which services can I connect to Copilot?"" by listing the available connectors, which ones are connected, and which ones need you to authenticate before their tools work.
+
+The feature is controlled by the new `chat.customizations.copilotConnectors.suggestions.enabled` setting. It's on by default except in Stable, and an experiment can change that default.
+
+<details>
+<summary>Details</summary>
+
+**How it works**
+
+- Two workbench client tools, `listConnectors` (optional `query`) and `suggestConnector` (`connector`, `reason`), in a new hidden `vscode-connectors` client tool set. They're tagged so that only Copilot agent host sessions receive them, and they're deferred behind tool search like other client tools.
+- One short line is added to the agent's tool instructions, only when `suggestConnector` is offered: ""If a request needs an external service you have no tools for, such as Slack or email, do what you can, then offer to connect it with suggestConnector.""
+- The card (`ChatConnectorSuggestionConfirmationSubPart`) shows the agent's reason as plain text and the connector's catalog icon and description, using the same icon rendering as Chat Customizations. It uses custom confirmation options, so Don't Suggest Again is in the Not Now dropdown.
+- `suggestConnector` accepts a catalog name, or a display name regardless of case, spacing and punctuation when exactly one connector has it. A display-name prefix of at least four characters also matches when it names exactly one connector (agents often pass ""Microsoft Learn"" for ""Microsoft Learn Docs""). When a name fits several connectors, no card is shown and the result (`ambiguousConnector`) lists their catalog names, so the agent can retry with one.
+- `listConnectors` marks connected connectors whose MCP servers are waiting in the session for the user to authenticate them (`authenticationRequired`), unless VS Code is already authenticating them. `suggestConnector` then shows no card and tells the agent to send the user to the Authenticate prompt.
+
+**Connecting and continuing**
+
+- **Connect** first makes sure GitHub has authorized connectors, with a ""Waiting for you to sign in to GitHub"" progress message if that takes a moment, then runs the existing connector connection flow (browser authorization).
+- The agent host only applies connector changes when the session has no active turn, so a connector connected mid-turn never gets its tools in that turn. The result therefore tells the agent to end its turn with one short sentence. When the turn ends, a system-initiated request is queued with the label ""{connector} is now connected"". It tells the agent to continue the previous request if it has the connector's tools, and otherwise to tell the user that they aren't available yet: the host can still defer loading them, for example while background subagents run, or need the user to authenticate the connector.
+- The continuation waits for the response to complete (`isIncomplete`, which stays true while a confirmation is pending) and is skipped when the user stopped the turn, the turn failed, or another request was sent or queued.
+- Queued system-initiated requests now carry their label to the agent host in the pending message's `_meta`. Before, the label was lost when the host started the turn, and the notice showed the raw model text.
+- System-initiated requests are now left-aligned in the chat panel and the Agents window, like the agent's messages. This also moves other text notices, such as terminal notifications, to the left. The Agent Merge card is unaffected.
+
+**Guardrails**
+
+- `suggestConnector` always waits for the user: it's in `toolIdsThatAlwaysRequireConfirmation`, so ""Allow all"" and auto-approval don't skip the card, and a confirmation without a selected option never connects. Because of that, the tools service treats it as eligible for auto-approval, so `chat.tools.eligibleForAutoApproval` doesn't add a generic prompt to calls that show no card.
+- In Autopilot no card is shown, and the agent is told to mention the connector in its response instead. Both the request's level and the live picker level of the chat's own widget count.
+- Both tools set `skipPermission` in `CLIENT_TOOL_SDK_POLICIES`, so Not Now and Don't Suggest Again reach the model as a normal result instead of the generic ""The user denied permission"".
+- Each connector is offered at most once per conversation, including subagents and the revision passes of models that combine several. The connector is reserved synchronously after the catalog read, so sibling agents can't show two cards at once. Don't Suggest Again is stored per profile, and **Chat: Reset Connector Suggestions** clears it.
+- The card's data carries the connector's catalog name, so the user's choice applies to the connector the card showed, even if the cached decision was evicted while the card waited.
+- No card is shown for connected, pending or unavailable connectors, or for unknown names.
+- When the `ChatCopilotConnectors` policy turns connectors off, the tools stay registered (if suggestions are enabled), so the agent can explain why it can't connect a service.
+
+**Setting and experiment**
+
+- `chat.customizations.copilotConnectors.suggestions.enabled`: `experiment: { mode: 'auto' }`, default `product.quality !== 'stable'`, tagged `experimental`. The treatment is `config.chat.customizations.copilotConnectors.suggestions.enabled`. It also requires `chat.customizations.copilotConnectors.enabled`.
+- No `experimentTrigger` is logged. The setting changes the agent's tools and tool instructions for every Copilot session before anything is visible, so there's no single moment that precedes every effect.
+
+**Telemetry**
+
+- New `copilotConnectors.suggestion` event: outcome, not-shown reason, connector name (allowlisted, otherwise `other`), connection status and duration. The connector name allowlist moved from the agent host to `toCopilotConnectorTelemetryName`, so both use the same list.
+
+**Token cost** (measured locally with a tokenizer)
+
+- Tool instruction line: about 35 tokens per request. Tool definitions: under 300 tokens, once tool search loads them.
+- `listConnectors` without a query returns every connector (a few thousand tokens for about 50 connectors). With a query, it's typically under 100 tokens. `suggestConnector` results are under 100 tokens.
+
+**Accessibility**
+
+- The card's accessible label includes the reason, connector name and description. The Connect tooltip starts with the visible label, so the button's accessible name still begins with ""Connect"". The chat Accessible View includes the connector description.
+
+**How to test**
+
+1. In the Agents window, start a Copilot session with a connector that isn't connected, for example Linear.
+2. Ask: ""File this bug in Linear for me: the CSV export button crashes the app when the table is empty.""
+3. A card offers to connect Linear. Choose **Connect** and complete the authorization. The agent ends its turn, a ""Linear is now connected"" notice appears on the left, and the agent files the bug with Linear's tools.
+4. In another session, choose **Not Now**: the agent finishes without the connector, and asking again shows no second card.
+5. Ask something that needs Figma and choose **Don't Suggest Again**. A later session doesn't suggest Figma, until you run **Chat: Reset Connector Suggestions**.
+6. Set `chat.customizations.copilotConnectors.suggestions.enabled` to `false`: the agent no longer has the tools.
+
+**Validation**
+
+- `pnpm run typecheck-client`: passed
+- `pnpm run oxlint` on the changed TypeScript files and `pnpm run stylelint` on the changed CSS: passed
+- `pnpm run check-cyclic-dependencies`: passed
+- `pnpm run valid-layers-check`: passed
+- `./scripts/test.sh --run` for the `copilotConnectorTools`, `languageModelToolsService`, `agentHostClientTools`, `agentHostChatContribution` and `chatToolInvocation` tests: 1396 passing
+- `./scripts/test.sh --run src/vs/platform/agentHost/test/node/copilotAgentSession.test.ts --grep ""connector tools|client tool""` (agent host part, unchanged since the first commit): 155 passing
+- Component fixture `chat/chatConnectorSuggestionConfirmation` (with icon, fallback icon, reconnect with long text, narrow; dark and light): renders without errors
+- Checked manually in Code OSS (Agents window):
+  - With Linear and Notion, the agent called `suggestConnector`, the card showed the catalog logo and description, and Not Now returned to the agent.
+  - After connecting Microsoft Learn Docs during a turn, its tools weren't available in that turn. The session picked them up a few seconds after the turn ended, and the next message used them.
+  - The continuation, checked with a simulated connection: the notice was sent right after the turn ended, rendered on the left, and kept its label after a window reload. Because the simulated connection loads no tools, the continued turn told the user that it couldn't see Linear's tools yet instead of assuming them.
+  - Display names, with a fake second connector also named ""Notion"" in the catalog: `""linear""` offered Linear. `""notion""` showed no card and returned `ambiguousConnector` with both catalog names, and the agent retried with `githubcopilotnotionmcp` and got the Notion card.
+
+</details>
+",2026-12-03T23:46:26+00:00,https://github.com/microsoft/vscode/pull/351838

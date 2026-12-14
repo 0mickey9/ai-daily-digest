@@ -1,0 +1,18 @@
+# Embedding model
+EMBEDDING_MODEL = "all-MiniLM-L6-v2"
+
+# GitHub API
+GITHUB_API_URL = "https://api.github.com/search/issues"
+GITHUB_TIMEOUT = 30
+GITHUB_PER_PAGE = 100
+GITHUB_SEARCH_LIMIT = 1000
+
+# LLM server
+LLM_BASE_URL = "http://127.0.0.1:8080"
+LLM_TIMEOUT = 60
+
+# LLM generation
+CONTEXT_WINDOW = 4096
+MAX_OUTPUT_TOKENS = 256
+SAFETY_MARGIN = 100
+TEMPERATURE = 0.1

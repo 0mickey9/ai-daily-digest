@@ -1,5 +1,7 @@
-import requests
 from src.models import UserProfile, Activity
+import requests
+from src.config import (LLM_BASE_URL, LLM_TIMEOUT, CONTEXT_WINDOW, MAX_OUTPUT_TOKENS, SAFETY_MARGIN, TEMPERATURE)
+
 
 SYSTEM_PROMPT = """
 Create a personalized daily digest for an employee.
@@ -93,15 +95,11 @@ def build_user_message(employee,activities):
         text += f'{index}. {activity}\n'
     return text
 
-import requests
-from src.ranking import get_top_activities_for_all_employees
-from src.database import names_to_role
-
 # print(response.json())
 
 def generate_llm_summary(employee, activities):
-    response = requests.get("http://127.0.0.1:8080/health")
-    url = "http://127.0.0.1:8080/v1/chat/completions"
+    response = requests.get(f"{LLM_BASE_URL}/health")
+    url = f"{LLM_BASE_URL}/v1/chat/completions"
 
     user_message = build_user_message(employee,activities)
     payload = {
@@ -115,7 +113,7 @@ def generate_llm_summary(employee, activities):
             "content" : user_message
         }
     ],
-    "temperature" : 0.1,
+    "temperature" : TEMPERATURE,
     "max_tokens" : 512
     }
 
@@ -123,6 +121,8 @@ def generate_llm_summary(employee, activities):
     return response.json()['choices'][0]['message']['content']
 
 def print_llm_summary():
+    from src.legacy_ranking import get_top_activities_for_all_employees
+    from src.database import names_to_role
     data_for_llm_summary = get_top_activities_for_all_employees()
 
     for key in data_for_llm_summary.keys():
@@ -166,7 +166,7 @@ def generate_activity_summary(
         user: UserProfile,
         activity: Activity
 ) -> str:
-    url = "http://127.0.0.1:8080/v1/chat/completions"
+    url = f"{LLM_BASE_URL}/v1/chat/completions"
     budget = calculate_token_budget(user,activity)
     truncated_text = truncate_text(activity.description, budget)
     activity_message = build_activity_prompt(user, activity,truncated_text)
@@ -181,31 +181,26 @@ def generate_activity_summary(
                 "content" : activity_message
             }
         ],
-    "temperature" : 0.1,
-    "max_tokens" : 256
+    "temperature" : TEMPERATURE,
+    "max_tokens" : MAX_OUTPUT_TOKENS
     }
     formatted_prompt = apply_chat_template(payload["messages"])
     prompt_tokens = len(tokenize(formatted_prompt))
-    print("Prompt tokens:", prompt_tokens)
-    print("Output budget:", payload["max_tokens"])
-    print("Total:", prompt_tokens + payload["max_tokens"])
-    if prompt_tokens + payload["max_tokens"] > 4096:
+    if prompt_tokens + payload["max_tokens"] > CONTEXT_WINDOW:
         raise ValueError("Too many tokens.")
-    response = requests.post(url, json=payload, timeout=60)
+    response = requests.post(url, json=payload, timeout=LLM_TIMEOUT)
     response.raise_for_status()
-    print("Actual prompt tokens:",
-          response.json()["usage"]["prompt_tokens"])
     return response.json()['choices'][0]['message']['content']
 
 
 def tokenize(text: str) -> list[int]:
-    response = requests.post("http://127.0.0.1:8080/tokenize", json={'content' : text}, timeout=60)
+    response = requests.post(f"{LLM_BASE_URL}/tokenize", json={'content' : text}, timeout=LLM_TIMEOUT)
     response.raise_for_status()
     return response.json()['tokens']
 
 def detokenize(tokens: list[int]) -> str:
     response = requests.post(
-        "http://127.0.0.1:8080/detokenize", json={'tokens' : tokens}, timeout=60 )
+        f"{LLM_BASE_URL}/detokenize", json={'tokens' : tokens}, timeout=LLM_TIMEOUT )
     response.raise_for_status()
     return response.json()['content']
 
@@ -221,9 +216,9 @@ def truncate_text(text: str, max_length: int) -> str:
 def calculate_token_budget(
         user: UserProfile,
         activity: Activity,
-        context_window: int = 4096,
-        max_output_tokens: int = 256,
-        safety_margin: int = 100,
+        context_window: int = CONTEXT_WINDOW,
+        max_output_tokens: int = MAX_OUTPUT_TOKENS,
+        safety_margin: int = SAFETY_MARGIN,
 ) -> int:
     prompt = build_activity_prompt(user, activity, '')
     tokens = tokenize(prompt)
@@ -235,12 +230,9 @@ def calculate_token_budget(
 
 def apply_chat_template(messages : list[dict]) -> str:
     response = requests.post(
-        "http://127.0.0.1:8080/apply-template",
+        f"{LLM_BASE_URL}/apply-template",
         json={'messages' : messages},
-        timeout=60
+        timeout=LLM_TIMEOUT
     )
     response.raise_for_status()
     return response.json()['prompt']
-
-if __name__ == "__main__":
-    pass

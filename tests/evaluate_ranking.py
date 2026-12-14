@@ -1,6 +1,7 @@
-from src.ranking import get_top_activities_for_all_employees,find_dict_by_id
+from src.legacy_ranking import get_top_activities_for_all_employees, find_dict_by_id
 from datetime import date
 from src.database import employees
+from src.legacy_ranking import prepare_activities
 
 
 import math  as m
@@ -32,7 +33,6 @@ def precision_at_k(predicted,relevant,k):
 import csv
 from datetime import datetime
 from pathlib import Path
-from src.ranking import prepare_activities
 
 def load_test_activities(path):
     activities = []

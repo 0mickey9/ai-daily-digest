@@ -2,7 +2,8 @@ from src.data import *
 from src.digest import *
 from random import *
 from datetime import date
-from src.ranking import github_activities
+from src.models import Activity, UserProfile
+from src.legacy_ranking import get_top_activities_for_all_employees, github_activities
 
 
 reference_date = date(2026, 12, 3)
